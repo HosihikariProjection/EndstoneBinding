@@ -148,11 +148,11 @@ public:
     {
         const auto moduleDirectory = module_directory();
 
-        wchar_t     resultPathBuffer[4096]{};
-        const DWORD resultPathLength = GetEnvironmentVariableW(L"HS_BENCH_RESULT", resultPathBuffer,
-                                                               static_cast<DWORD>(std::size(resultPathBuffer)));
-        const std::filesystem::path resultPath = resultPathLength > 0 ? std::filesystem::path(resultPathBuffer)
-                                                                      : moduleDirectory / ".." / "data" / "hosihikari" /
+        wchar_t                     resultPathBuffer[4096]{};
+        const DWORD                 resultPathLength = GetEnvironmentVariableW(L"HS_BENCH_RESULT", resultPathBuffer,
+                                                                               static_cast<DWORD>(std::size(resultPathBuffer)));
+        const std::filesystem::path resultPath       = resultPathLength > 0 ? std::filesystem::path(resultPathBuffer)
+                                                                            : moduleDirectory / ".." / "data" / "hosihikari" /
                                                                             "shim-benchmarks" / "benchmarks.txt";
 
         wchar_t     shimPathBuffer[4096]{};

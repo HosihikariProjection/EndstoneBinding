@@ -1,12 +1,12 @@
 {
-  "generator": "Hosihikari.Binding.Generator 0.3.0 (IR 1.7.0)",
-  "irVersion": "1.7.0",
-  "irManifestSha256": "sha256:eda07f8ba3b513ba59331ef3dba4c7a99a9eb308ea297c32806e801883b692e4",
+  "generator": "Hosihikari.Binding.Generator 0.3.0 (IR 1.8.0)",
+  "irVersion": "1.8.0",
+  "irManifestSha256": "sha256:d138070c352856d32c572c5d5101a1c9018ff3c9771ad5e2087ca19c080a6fd5",
   "carrierCommit": "23cb5758bdc070888cb89ecd1541ef25c4305b5c",
   "surface": "endstone",
   "configuration": "win-x64-server",
   "mode": "virtual-dispatch",
   "tableVersion": 1,
-  "functions": 2440,
-  "coverageManifestSha256": "sha256:56f4cfb9c9e758861aa4bb39ab497a3783beb186a9942588adbe36655e174ccd"
+  "functions": 2441,
+  "coverageManifestSha256": "sha256:333b566b000e735d190fbbe2af8cbaaf001267e0ea00103f6d679ac0ccba5270"
 }

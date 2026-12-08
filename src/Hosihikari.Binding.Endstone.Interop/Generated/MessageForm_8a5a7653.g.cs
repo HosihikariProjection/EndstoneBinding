@@ -40,6 +40,18 @@ public sealed unsafe partial class MessageForm : global::System.IDisposable
         return __hs_handle;
     }
 
+    public static MessageForm? Create()
+    {
+        var handle = NativeMethods.TablePtr->C0.hs_create_a6e0d014();
+        if (handle == null)
+        {
+            NativeMethods.GetLastError();
+            return null;
+        }
+
+        return new MessageForm((nint)handle);
+    }
+
     public global::Hosihikari.Binding.Endstone.Interop.Variant_228e24a8? getButton1()
     {
         var __hs_handle = NativeMethods.TablePtr->C0.hs_method_b37b9bbb((void*)__hosihikari_shim_handle);
