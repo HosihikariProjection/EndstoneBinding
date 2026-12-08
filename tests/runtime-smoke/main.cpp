@@ -511,7 +511,7 @@ public:
             out.flush();
             using GetBanEntryFn = HosihikariSharedHandle (*)(void*, const char*, std::size_t);
             using AddBanFn      = HosihikariSharedHandle (*)(void*, const char*, std::size_t, const char*, std::size_t,
-                                                             std::int64_t, const char*, std::size_t, bool, bool);
+                                                        std::int64_t, const char*, std::size_t, bool, bool);
             using RemoveBanFn   = void (*)(void*, const char*, std::size_t);
             using IsBannedFn    = bool (*)(void*, const char*, std::size_t);
             bool containersOk   = false;
@@ -620,8 +620,8 @@ public:
                     // element address; reading the vector's first word is not the element itself.
                     const void* item0 = controls != nullptr && controls->size() == 1 ? &(*controls)[0] : nullptr;
                     modalControlOk    = added != nullptr && item0 != nullptr &&
-                                        reinterpret_cast<VariantReadIndexFn>(slots[HS_CONTROL_VARIANT_INDEX_INDEX])(
-                                            const_cast<void*>(item0)) == 0;
+                                     reinterpret_cast<VariantReadIndexFn>(slots[HS_CONTROL_VARIANT_INDEX_INDEX])(
+                                         const_cast<void*>(item0)) == 0;
                     if (controls != nullptr && controls->size() == 1 && item0 != nullptr)
                     {
                         auto* copy = reinterpret_cast<VariantAsDropdownFn>(slots[HS_CONTROL_VARIANT_AS_DROPDOWN_INDEX])(
@@ -659,7 +659,7 @@ public:
                 children[0].value   = 1;
                 auto* permission    = reinterpret_cast<PermissionCreateFn>(
                     slots[HS_PERMISSION_CREATE_INDEX])(permissionName.data(), permissionName.size(), description.data(),
-                                                          description.size(), 1, HosihikariArrayView{children, 1});
+                                                       description.size(), 1, HosihikariArrayView{children, 1});
                 if (permission)
                 {
                     const auto result =
@@ -685,7 +685,7 @@ public:
                 const std::string addedName       = "hosihikari.smoke.unique_ptr";
                 auto*             addedPermission = reinterpret_cast<PermissionCreateFn>(
                     slots[HS_PERMISSION_CREATE_INDEX])(addedName.data(), addedName.size(), "", 0, 1,
-                                                                   HosihikariArrayView{nullptr, 0});
+                                                       HosihikariArrayView{nullptr, 0});
                 if (addedPermission)
                 {
                     auto* registered = reinterpret_cast<AddPermissionFn>(
@@ -722,14 +722,14 @@ public:
                 HosihikariStringView permissions[1] = {{permissionText[0], std::strlen(permissionText[0])}};
                 auto*                command        = reinterpret_cast<CommandCreateFn>(
                     slots[HS_COMMAND_CREATE_INDEX])(commandName.data(), commandName.size(), commandDescription.data(),
-                                                                          commandDescription.size(), usages, 1, aliases, 2, permissions, 1);
+                                                    commandDescription.size(), usages, 1, aliases, 2, permissions, 1);
                 if (command)
                 {
                     const auto result =
                         reinterpret_cast<CommandAliasesFn>(slots[HS_COMMAND_GET_ALIASES_INDEX])(command);
                     const auto* items = static_cast<HosihikariStringView const*>(result.data);
                     multiVectorOk     = result.size == 2 && std::string(items[0].data, items[0].size) == "smoke-a" &&
-                                        std::string(items[1].data, items[1].size) == "smoke-b";
+                                    std::string(items[1].data, items[1].size) == "smoke-b";
                     reinterpret_cast<DestroyFn>(slots[HS_COMMAND_DESTROY_INDEX])(command);
                 }
             }
@@ -820,7 +820,7 @@ public:
                 states[0].value   = reinterpret_cast<std::uint64_t>(&stateValue);
                 auto* blockData   = reinterpret_cast<CreateBlockDataFn>(
                     slots[HS_SERVER_CREATE_BLOCK_DATA_INDEX])(handle, blockType.data(), blockType.size(),
-                                                                HosihikariArrayView{states, 1});
+                                                              HosihikariArrayView{states, 1});
                 if (blockData)
                 {
                     const auto result =
@@ -921,7 +921,7 @@ public:
                 reinterpret_cast<SetContentFn>(slots[HS_ACTION_FORM_SET_CONTENT_INDEX])(actionForm, content);
                 auto* returned = reinterpret_cast<GetContentFn>(slots[HS_ACTION_FORM_GET_CONTENT_INDEX])(actionForm);
                 variantOk      = returned != nullptr &&
-                                 reinterpret_cast<VariantIndexFn>(slots[HS_VARIANT_INDEX_INDEX])(returned) == 0;
+                            reinterpret_cast<VariantIndexFn>(slots[HS_VARIANT_INDEX_INDEX])(returned) == 0;
                 if (variantOk)
                 {
                     const auto text =
