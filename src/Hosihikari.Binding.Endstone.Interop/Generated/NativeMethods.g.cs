@@ -1247,6 +1247,7 @@ public static unsafe class NativeMethods
         public delegate* unmanaged[Cdecl]<void*, bool, void> hs_method_ea998821;
         public delegate* unmanaged[Cdecl]<void*, void> hs_destroy_8a5a7653;
         public delegate* unmanaged[Cdecl]<void*, void*> hs_cast_ae0325ad;
+        public delegate* unmanaged[Cdecl]<void*> hs_create_a6e0d014;
         public delegate* unmanaged[Cdecl]<void*, void*> hs_method_b37b9bbb;
         public delegate* unmanaged[Cdecl]<void*, void*> hs_method_2db27c2d;
         public delegate* unmanaged[Cdecl]<void*, void*> hs_method_e035040a;
