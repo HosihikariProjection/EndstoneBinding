@@ -23,8 +23,13 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include <cstring>
 #include "endstone/endstone.hpp"
 #include "endstone/detail.h"
+#include "bedrock/platform/brstd/associative_adapter.h"
+#define private public
+#include "endstone/core/server.h"
+#undef private
 
 namespace {
 
@@ -40909,6 +40914,60 @@ catch (...)
     return 0;
 }
 
+[[maybe_unused]] void* hs_endstone_command_map() noexcept
+{
+    try {
+        auto& hs_server = static_cast<::endstone::core::EndstoneServer&>(::endstone::detail::getServer());
+        auto* hs_map = hs_server.command_map_.get();
+        if (hs_map == nullptr) { setLastError("command map is not available"); return nullptr; }
+        return hs_map;
+    } catch (std::exception const& hs_error) { setLastError(hs_error.what()); return nullptr; }
+    catch (...) { setLastError("unknown native error"); return nullptr; }
+}
+
+struct hs_endstone_command_executor final : ::endstone::CommandExecutor
+{
+    using hs_invoke = void (*)(void*, void*, void*, HosihikariStringView const*, std::size_t);
+    hs_invoke invoke;
+    void* user_data;
+    void* release;
+    hs_endstone_command_executor(void* invoke, void* user_data, void* release)
+        : invoke(reinterpret_cast<hs_invoke>(invoke)), user_data(user_data), release(release)
+    {
+    }
+    ~hs_endstone_command_executor() override
+    {
+        if (release != nullptr) { reinterpret_cast<void (*)(void*)>(release)(user_data); }
+    }
+    bool onCommand(::endstone::CommandSender& sender, ::endstone::Command const& command, std::vector<std::string> const& args) override
+    {
+        std::vector<HosihikariStringView> views;
+        views.reserve(args.size());
+        for (auto const& arg : args) { views.push_back(HosihikariStringView{arg.data(), arg.size()}); }
+        invoke(user_data, &sender, const_cast<::endstone::Command*>(&command), views.data(), views.size());
+        return true;
+    }
+};
+
+[[maybe_unused]] HosihikariSharedHandle hs_endstone_command_executor_create(void* invoke, void* user_data, void* release) noexcept
+{
+    try {
+        if (invoke == nullptr) { setLastError("command executor invoke pointer is null"); return {}; }
+        return hs_make_shared_handle(std::static_pointer_cast<::endstone::CommandExecutor>(std::make_shared<hs_endstone_command_executor>(invoke, user_data, release)));
+    } catch (std::exception const& hs_error) { setLastError(hs_error.what()); return {}; }
+    catch (...) { setLastError("unknown native error"); return {}; }
+}
+
+[[maybe_unused]] HosihikariSharedHandle hs_endstone_plugin_command_adopt(void* owned) noexcept
+{
+    try {
+        if (owned == nullptr) { setLastError("plugin command pointer is null"); return {}; }
+        std::shared_ptr<::endstone::PluginCommand> hs_command(static_cast<::endstone::PluginCommand*>(owned));
+        return hs_make_shared_handle(std::static_pointer_cast<::endstone::Command>(std::move(hs_command)));
+    } catch (std::exception const& hs_error) { setLastError(hs_error.what()); return {}; }
+    catch (...) { setLastError("unknown native error"); return {}; }
+}
+
 const HosihikariBindingTableV1 kTable{
     std::uint32_t{1},
     static_cast<std::uint32_t>(sizeof(HosihikariBindingTableV1)),
@@ -43357,6 +43416,22 @@ const HosihikariBindingTableV1 kTable{
 
 }  // namespace
 
+HashedString::HashedString(std::nullptr_t) : last_match_(nullptr) {}
+
+HashedString::HashedString(char const* str)
+    : str_hash_(computeHash(str)), str_(str == nullptr ? std::string{} : std::string{str}), last_match_(nullptr)
+{
+}
+
+RakNet::SystemAddress::SystemAddress()
+{
+    std::memset(static_cast<void*>(this), 0, sizeof(*this));
+    address.addr4.sin_family = AF_INET;
+    systemIndex = static_cast<SystemIndex>(-1);
+}
+
+BaseGameVersion::BaseGameVersion() = default;
+
 extern "C" HOSIHIKARI_SHIM_EXPORT const HosihikariBindingTableV1* hosihikari_get_binding_table_v1()
 {
     return &kTable;
@@ -43372,4 +43447,19 @@ extern "C" HOSIHIKARI_SHIM_EXPORT void* hosihikari_endstone_get_server() noexcep
     try { return &::endstone::detail::getServer(); }
     catch (std::exception const& hs_error) { setLastError(hs_error.what()); return nullptr; }
     catch (...) { setLastError("unknown native error"); return nullptr; }
+}
+
+extern "C" HOSIHIKARI_SHIM_EXPORT void* hosihikari_endstone_get_command_map() noexcept
+{
+    return hs_endstone_command_map();
+}
+
+extern "C" HOSIHIKARI_SHIM_EXPORT HosihikariSharedHandle hosihikari_endstone_command_executor_create(void* invoke, void* user_data, void* release) noexcept
+{
+    return hs_endstone_command_executor_create(invoke, user_data, release);
+}
+
+extern "C" HOSIHIKARI_SHIM_EXPORT HosihikariSharedHandle hosihikari_endstone_plugin_command_adopt(void* owned) noexcept
+{
+    return hs_endstone_plugin_command_adopt(owned);
 }

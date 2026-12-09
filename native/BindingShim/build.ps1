@@ -1,6 +1,7 @@
 param(
     [string]$EndstoneRoot = "",
     [string]$GeneratorRoot = "",
+    [string]$EndstoneDepsRoot = "",
     [string]$LlvmRoot = "$env:LOCALAPPDATA\Temp\hosihikari-llvm\clang+llvm-23.1.0-x86_64-pc-windows-msvc",
     [string]$Output = "artifacts/native"
 )
@@ -29,4 +30,5 @@ if (-not (Test-Path (Join-Path $ShimDirectory "binding_table.cpp"))) {
     -ShimDirectory $ShimDirectory `
     -OutputDll (Join-Path $Output "Hosihikari.Binding.Endstone.Shim.dll") `
     -LlvmRoot $LlvmRoot `
-    -EndstoneRoot $EndstoneRoot
+    -EndstoneRoot $EndstoneRoot `
+    -EndstoneDepsRoot $EndstoneDepsRoot

@@ -1,13 +1,15 @@
 # Endstone BindingShim
 
-The native side of the Endstone binding: it includes the Endstone public headers and projects eligible declarations into the C ABI described in PJ-0015.
+The native side of the Endstone binding: it includes the Endstone public headers, plus the core server header for the command map, and projects eligible declarations into the C ABI described in PJ-0015.
 
 ## Target
 
 - Windows x64 with clang-cl, C++20, the MSVC STL, and `/MD`; Linux x64 with g++/clang++ and C++20.
 - The Endstone public API is reached through host-provided virtual interfaces and the `endstone::detail::getServer()` bootstrap; the shim does not link `endstone_core`.
+- The command surface also includes `endstone/core/server.h` (parsed with `#define private public`) to read the server's private `command_map_`. That pulls a set of header-only dependencies the public API never names, which `frontend/fetch-endstone-deps.sh` pins in the generator checkout. Four of the core header's namespace-scope globals are declared by headers but defined (not exported) in the runtime, so the shim defines the constructors itself to close the link.
 - The C ABI is a versioned function table returned by `hosihikari_get_binding_table_v1()`. Failures are reported through `hosihikari_get_last_error()`.
 - `hosihikari_endstone_get_server()` exposes the host `Server&` as a `void*` handle for the managed bootstrap.
+- `hosihikari_endstone_get_command_map()` exposes the host `CommandMap`; `hosihikari_endstone_command_executor_create()` builds a `CommandExecutor` over a managed trampoline; `hosihikari_endstone_plugin_command_adopt()` takes an owned `PluginCommand` over as a shared `Command`.
 
 ## Layout
 
@@ -25,11 +27,14 @@ The committed `generated/win-x64-server/endstone` sources are produced by `Hosih
 
 The CI `linux-shim` job builds the libTooling frontend, generates `linux-x64-server` IR from Endstone `v0.11.16`, emits the Interop and shim from that IR, compares the emitted Interop with the committed Windows-IR output, and compiles the shim.
 
-`build.sh` compiles a generated `binding_table.cpp` against an Endstone checkout and the expected-lite/nlohmann_json headers. It generates `artifacts/endstone-generated/include/endstone/version.h` from the Endstone `include/CMakeLists.txt`, links a position-independent shared library, and checks that both entry points are exported.
+`build.sh` compiles a generated `binding_table.cpp` against an Endstone checkout, the pinned core-header dependency tree, and the expected-lite/nlohmann_json headers. It generates `artifacts/endstone-generated/include/endstone/version.h` from the Endstone `include/CMakeLists.txt`, links a position-independent shared library, and checks the exported entry points.
 
 ```shell
+Binding.Generator/frontend/fetch-endstone-deps.sh artifacts/endstone-deps
+
 ./native/BindingShim/build.sh \
   --endstone-root /path/to/endstone \
+  --endstone-deps-root artifacts/endstone-deps \
   --expected-lite-include /path/to/expected-lite/include \
   --nlohmann-include /path/to/json/include \
   --generated-include /path/to/endstone-generated/include \
@@ -40,4 +45,4 @@ The CI `linux-shim` job builds the libTooling frontend, generates `linux-x64-ser
 
 ## Status
 
-The committed table has 2,364 functions. Inline members, virtual interfaces, eligible template instances, inline/constexpr static fields, assignment operators on non-template classes, base/derived cast helpers, director factories for eligible callback interfaces, optional parameters/results, vector parameters/results, shared-pointer results, expected results, variant values, and unordered_map parameters/results are projected; non-virtual out-of-line members and unsupported types remain Interop stubs with reasoned messages. The shim builds against the Endstone headers and is loaded by a CLR host in the server process.
+The committed table has 2,441 functions. Inline members, virtual interfaces, eligible template instances, inline/constexpr static fields, assignment operators on non-template classes, base/derived cast helpers, director factories for eligible callback interfaces, optional parameters/results, vector parameters/results, shared-pointer results, expected results, variant values, and unordered_map parameters/results are projected; non-virtual out-of-line members and unsupported types remain Interop stubs with reasoned messages. The shim builds against the Endstone headers and is loaded by a CLR host in the server process. The command-map accessor, executor factory and plugin-command adoption are fixed exports outside the versioned table.

@@ -99,6 +99,9 @@ jobs:
           path: nlohmann-json
           fetch-depth: 1
 
+      - name: Endstone core dependencies
+        run: bash Binding.Generator/frontend/fetch-endstone-deps.sh artifacts/endstone-deps
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
@@ -162,6 +165,7 @@ jobs:
         run: |
           ./native/BindingShim/build.sh \
             --endstone-root endstone \
+            --endstone-deps-root artifacts/endstone-deps \
             --expected-lite-include expected-lite/include \
             --nlohmann-include nlohmann-json/include \
             --generated-include Binding.Generator/artifacts/endstone-generated/include \
