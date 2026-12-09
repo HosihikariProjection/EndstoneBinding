@@ -27,6 +27,7 @@
 #include "endstone/endstone.hpp"
 #include "endstone/detail.h"
 #include "bedrock/platform/brstd/associative_adapter.h"
+#include <ranges>
 #define private public
 #include "endstone/core/server.h"
 #undef private
