@@ -161,9 +161,16 @@ jobs:
         working-directory: Binding.Generator
         run: diff -ru ../src/Hosihikari.Binding.Endstone.Interop/Generated artifacts/emitted-linux/interop/endstone
 
+      # The carrier headers are written for clang; its own Linux build requires it too.
+      - name: clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
       - name: Build Linux shim
         run: |
+          # clang++: the carrier headers use in-class explicit specializations that the
+          # compiler of the carrier's own Linux build accepts; g++ rejects them.
           ./native/BindingShim/build.sh \
+            --cxx clang++ \
             --endstone-root endstone \
             --endstone-deps-root artifacts/endstone-deps \
             --expected-lite-include expected-lite/include \
