@@ -17,6 +17,8 @@ Options:
   --generated-include <dir>       Directory holding the generated endstone/version.h.
                                   Default: artifacts/endstone-generated/include
   --cxx <compiler>                C++ compiler. Default: g++, or the CXX environment variable.
+                                  clang++ adds -stdlib=libc++ (the carrier headers need that
+                                  toolchain; plain libstdc++ is missing pieces they rely on).
 EOF
 }
 
@@ -81,6 +83,15 @@ if [ -z "$endstone_root" ] || [ -z "$endstone_deps_root" ] || [ -z "$expected_li
     usage >&2
     exit 2
 fi
+
+# The carrier headers are written for clang with libc++, which the carrier build itself requires:
+# libstdc++ lacks the global nullptr_t they use and is stricter about the hash containers.
+cxx_stdlib=()
+case "$(basename "$cxx")" in
+    clang++*)
+        cxx_stdlib=(-stdlib=libc++)
+        ;;
+esac
 
 endstone_root="$(cd "$endstone_root" && pwd)"
 endstone_deps_root="$(cd "$endstone_deps_root" && pwd)"
@@ -155,6 +166,7 @@ EOF
 
 "$cxx" \
     -std=c++20 \
+    "${cxx_stdlib[@]}" \
     -shared \
     -fPIC \
     -O2 \
