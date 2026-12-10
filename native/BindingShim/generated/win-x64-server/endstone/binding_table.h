@@ -2458,5 +2458,8 @@ struct HosihikariBindingTableV1 {
 HOSIHIKARI_SHIM_EXPORT const HosihikariBindingTableV1* hosihikari_get_binding_table_v1();
 HOSIHIKARI_SHIM_EXPORT const char* hosihikari_get_last_error() noexcept;
 HOSIHIKARI_SHIM_EXPORT void* hosihikari_endstone_get_server() noexcept;
+HOSIHIKARI_SHIM_EXPORT void* hosihikari_endstone_get_command_map() noexcept;
+HOSIHIKARI_SHIM_EXPORT HosihikariSharedHandle hosihikari_endstone_command_executor_create(void* invoke, void* user_data, void* release) noexcept;
+HOSIHIKARI_SHIM_EXPORT HosihikariSharedHandle hosihikari_endstone_plugin_command_adopt(void* owned) noexcept;
 
 }
