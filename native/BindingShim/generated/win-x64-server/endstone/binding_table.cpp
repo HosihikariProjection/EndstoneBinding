@@ -30,6 +30,8 @@
 #include <ranges>
 #define private public
 #include "endstone/core/server.h"
+#include "endstone/core/command/command_origin_wrapper.h"
+#include "endstone/core/actor/actor.h"
 #undef private
 
 namespace {
@@ -9477,7 +9479,16 @@ catch (...)
 static void* hs_cast_afe29da6(void* hs_self) try
 {
     clearLastError();
-    return const_cast<endstone::Actor*>(dynamic_cast<endstone::Actor const*>(static_cast<endstone::CommandSender const*>(hs_self)));
+    auto const* hs_sender = static_cast<endstone::CommandSender const*>(hs_self);
+    if (auto* hs_actor = hs_sender->asActor()) { return hs_actor; }
+    if (auto const* hs_wrapper = dynamic_cast<endstone::core::CommandOriginWrapper const*>(hs_sender)) {
+        if (auto* hs_entity = hs_wrapper->origin_.getEntity()) {
+            auto& hs_component = hs_entity->entity_context_.getOrAddComponent<endstone::core::EndstoneActorComponent>();
+            if (!hs_component.actor) { if (auto* hs_level = ::endstone::detail::getServer().getLevel()) { (void)hs_level->getActors(); } }
+            return hs_component.actor.get();
+        }
+    }
+    return nullptr;
 }
 catch (std::exception const& hs_error)
 {
