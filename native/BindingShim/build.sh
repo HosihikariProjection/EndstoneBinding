@@ -103,6 +103,7 @@ if [ -z "$shim_source" ]; then
     shim_source="$shim_dir/binding_table.cpp"
 fi
 source_file="$(cd "$(dirname "$shim_source")" && pwd)/$(basename "$shim_source")"
+source_dir="$(dirname "$source_file")"
 if [ ! -f "$source_file" ]; then
     echo "Generated BindingShim sources are missing: $source_file" >&2
     exit 1
@@ -176,6 +177,7 @@ EOF
     -I "$endstone_root/include/endstone" \
     -I "$endstone_root/src" \
     -I "$generated_root" \
+    -I "$source_dir" \
     -I "$expected_lite_include" \
     -I "$nlohmann_include" \
     -I "$deps_boost" \
