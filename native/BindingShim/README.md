@@ -10,6 +10,7 @@ The native side of the Endstone binding: it includes the Endstone public headers
 - The C ABI is a versioned function table returned by `hosihikari_get_binding_table_v1()`. Failures are reported through `hosihikari_get_last_error()`.
 - `hosihikari_endstone_get_server()` exposes the host `Server&` as a `void*` handle for the managed bootstrap.
 - `hosihikari_endstone_get_command_map()` exposes the host `CommandMap`; `hosihikari_endstone_command_executor_create()` builds a `CommandExecutor` over a managed trampoline; `hosihikari_endstone_plugin_command_adopt()` takes an owned `PluginCommand` over as a shared `Command`.
+- The fixed hook bridge exports live beside the generated table: `hosihikari_endstone_hook_prepare()`, `hosihikari_endstone_hook_commit()`, `hosihikari_endstone_hook_unhook()`, `hosihikari_endstone_hook_last_error()` and `hosihikari_endstone_module_base()`. They expose a raw-address x86-64 detour engine (instruction decoding, prologue relocation, a 12-byte absolute entry patch, priority-ordered chains with atomic slot stubs, prepare-then-commit, and restore when the chain empties). Windows suspends other threads while patching (re-reading RIP until outside the patch window); Linux writes unsuspended. Targets are raw addresses resolved against the carrier build; the shim does not resolve BDS symbols or offsets and does not coordinate with Endstone's own internal funchook detours.
 
 ## Layout
 
@@ -17,9 +18,14 @@ The native side of the Endstone binding: it includes the Endstone public headers
 generated/
   win-x64-server/endstone/binding_table.h    versioned table declaration
   win-x64-server/endstone/binding_table.cpp  extern "C" implementations
+inline_hook.h/.cpp                           prologue decoder, trampoline and code patching
+hook_bridge.h/.cpp                           priority chains and the fixed hook exports
+hook_tests.cpp                               standalone native harness for the hook engine
 build.ps1                                    clang-cl build against the Endstone headers
 build.sh                                     g++/clang++ build for Linux
 ```
+
+`build.ps1 -TestHookBridge` builds and runs `hook_tests.exe` (no Endstone headers or server needed). `build.sh` compiles the same hook sources into the Linux shim and checks all fixed exports.
 
 The committed `generated/win-x64-server/endstone` sources are produced by `HosihikariProjection/BindingGenerator` with `--virtual-dispatch`; `scripts/regenerate.ps1` and `scripts/verify_generated.py` maintain that integration. The `linux-x64-server` configuration is generated from the Endstone headers on Linux at CI time and is not committed.
 

@@ -103,6 +103,7 @@ if [ -z "$shim_source" ]; then
     shim_source="$shim_dir/binding_table.cpp"
 fi
 source_file="$(cd "$(dirname "$shim_source")" && pwd)/$(basename "$shim_source")"
+source_dir="$(dirname "$source_file")"
 if [ ! -f "$source_file" ]; then
     echo "Generated BindingShim sources are missing: $source_file" >&2
     exit 1
@@ -176,6 +177,7 @@ EOF
     -I "$endstone_root/include/endstone" \
     -I "$endstone_root/src" \
     -I "$generated_root" \
+    -I "$source_dir" \
     -I "$expected_lite_include" \
     -I "$nlohmann_include" \
     -I "$deps_boost" \
@@ -187,6 +189,8 @@ EOF
     -I "$deps_raknet" \
     -DENTT_SPARSE_PAGE=2048 -DENTT_NO_MIXIN \
     "$source_file" \
+    "$script_root/inline_hook.cpp" \
+    "$script_root/hook_bridge.cpp" \
     -o "$output" \
     -ldl
 
@@ -196,7 +200,7 @@ if command -v nm >/dev/null 2>&1; then
         echo "The built shim does not export hosihikari_get_binding_table_v1." >&2
         exit 1
     fi
-    for symbol in hosihikari_endstone_get_server hosihikari_endstone_get_command_map hosihikari_endstone_command_executor_create hosihikari_endstone_plugin_command_adopt; do
+    for symbol in hosihikari_endstone_get_server hosihikari_endstone_get_command_map hosihikari_endstone_command_executor_create hosihikari_endstone_plugin_command_adopt hosihikari_endstone_hook_prepare hosihikari_endstone_hook_commit hosihikari_endstone_hook_unhook hosihikari_endstone_hook_last_error hosihikari_endstone_module_base; do
         if ! printf '%s\n' "$exports" | grep -q "$symbol"; then
             echo "The built shim does not export $symbol." >&2
             exit 1

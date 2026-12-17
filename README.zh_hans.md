@@ -19,7 +19,7 @@
 
 shim 以 `--virtual-dispatch` 模式发射：inline 成员、虚方法（含纯虚接口）、符合条件的模板实例、inline/constexpr 静态字段、`std::optional<T>` 参数/结果、`std::vector<T>` 参数/结果、`std::unique_ptr<T>` 结果、`std::shared_ptr<T>` 结果、`nonstd::expected_lite::expected<T, std::string>` 结果、`std::variant<T...>` 参数/结果、`NotNull`/`Nullable` 共享句柄、借用指针集合、拥有/共享元素数组、chrono 时间值、返回的 `std::function` 可调用句柄、映射为字典的 `unordered_map` 参数与结果、作为共享句柄的 `shared_ptr` 参数、作为所有权转移的 `unique_ptr` 参数、通过 holder 支撑的借用字符串标识符、作为 `Functions` 静态类的命名空间级 inline 函数、作为 `operator_equal` 形式静态方法的命名空间级比较运算符、带求值结果的 C# 枚举声明以及经类型化控件 variant 的 `ModalForm` 控件被投影；非虚 out-of-line 成员保留 Interop stub，并在 `NotSupportedException` 中给出原因，同时标记 `[Obsolete]`，调用时产生 CS0618；没有可用成员的类型保留类型身份并带同一标记。载体拥有的接口对象不释放；只有 shim 创建的对象生成释放器。
 
-`NativeMethods.Load(path)` 加载 shim；`NativeMethods.GetServer()` 返回载体的 `endstone::Server` 句柄，可用生成的 `Server` 类包装。
+`NativeMethods.Load(path)` 加载 shim；`NativeMethods.GetServer()` 返回载体的 `endstone::Server` 句柄，可用生成的 `Server` 类包装。shim 的固定导出还携带一套裸地址 hook 桥（`hosihikari_endstone_hook_prepare/commit/unhook/last_error` 与 `hosihikari_endstone_module_base`），底层是项目自有的 x86-64 detour 引擎；语义与平台限制见 `native/BindingShim/README.md`，`build.ps1 -TestHookBridge` 可运行独立原生 harness。
 
 ## 生成
 
