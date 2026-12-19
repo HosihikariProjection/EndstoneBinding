@@ -35,6 +35,10 @@ void note(char mark)
 
 extern "C" __declspec(noinline) int target_add(int left, int right) { return left + right; }
 
+volatile int rip_table[4] = {10, 20, 30, 40};
+
+extern "C" __declspec(noinline) int target_rip(int index) { return rip_table[index & 3]; }
+
 int (*volatile call_target)(int, int) = &target_add;
 
 int calls = 0;
@@ -261,6 +265,60 @@ int main()
         check(hosihikari_endstone_hook_unhook(handle, 0) == 0, "the thunk unhooks");
         reset();
         check(reinterpret_cast<Fn>(thunk)(3, 4) == 7 && calls == 0, "the thunk runs untouched");
+    }
+
+    // A chained thunk (rel32 jump to a FF 25 transit stub, as funchook emits when the hook is
+    // out of rel32 reach) must unwrap past the transit: patching the transit would clobber the
+    // pointer slot its own relocated instruction reads.
+    {
+        void* thunk = hosihikari::inline_hook::allocate_executable(64);
+        auto* code = static_cast<std::uint8_t*>(thunk);
+        std::memset(code, 0xCC, 64);
+        code[0] = 0xE9;
+        std::int32_t const rel = 16 - 5;
+        std::memcpy(code + 1, &rel, sizeof(rel));
+        code[16] = 0xFF;
+        code[17] = 0x25;
+        code[18] = 0;
+        code[19] = 0;
+        code[20] = 0;
+        code[21] = 0;
+        auto const destination = reinterpret_cast<std::uintptr_t>(&target_add);
+        std::memcpy(code + 22, &destination, sizeof(destination));
+        hosihikari::inline_hook::protect_executable(thunk, 64);
+
+        void* handle = nullptr;
+        void* original = nullptr;
+        check(
+            hosihikari_endstone_hook_prepare(thunk, reinterpret_cast<void*>(&detour_a), 200, 0, &handle, &original)
+                == 0,
+            "a chained jump thunk is accepted"
+        );
+        original_for_detour_a = original;
+        check(hosihikari_endstone_hook_commit(handle) == 0, "the chained thunk commits");
+        reset();
+        check(reinterpret_cast<Fn>(thunk)(3, 4) == 7 && calls == 1, "the chained thunk hook runs");
+        void* const resolved = hosihikari::inline_hook::unwrap_jump(thunk);
+        check(resolved == reinterpret_cast<void*>(&target_add), "unwrap_jump skips the transit stub");
+        check(hosihikari_endstone_hook_unhook(handle, 0) == 0, "the chained thunk unhooks");
+        reset();
+        check(reinterpret_cast<Fn>(thunk)(3, 4) == 7 && calls == 0, "the chained thunk runs untouched");
+    }
+
+    // A target whose prologue uses a RIP-relative access needs a stub allocated near it.
+    {
+        hosihikari::inline_hook::installation state{};
+        std::string error;
+        check(
+            hosihikari::inline_hook::prepare_installation(
+                reinterpret_cast<void*>(&target_rip),
+                reinterpret_cast<void*>(&detour_a),
+                state,
+                "rip target",
+                error
+            ),
+            "a rip-relative prologue relocates within range"
+        );
     }
 
     std::printf(failures == 0 ? "PASS hook bridge\n" : "FAILED %d\n", failures);
