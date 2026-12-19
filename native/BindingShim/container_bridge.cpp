@@ -27,8 +27,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iosfwd>
 #include <iostream>
@@ -96,6 +99,15 @@ struct HsContainerScreenContext {
 };
 #ifdef _WIN32
 static_assert(sizeof(HsContainerScreenContext) == 40, "ContainerScreenContext layout changed");
+static_assert(sizeof(::InventoryAction) == 512, "InventoryAction layout changed");
+#endif
+
+// BDS 1.26.65 keeps two 8-byte fields (a vtable pointer among them) in front of the action map;
+// Endstone 0.11.16's InventoryTransaction header starts at the map instead.
+using HsActionMap = std::unordered_map<::InventorySource, std::vector<::InventoryAction>>;
+constexpr std::size_t hs_transactionActionsOffset = 0x10;
+#ifdef _WIN32
+static_assert(sizeof(HsActionMap) == 64, "unordered_map layout changed");
 #endif
 
 // Mirrors ContainerManagerModel from the 26.60.14 header supplement. Fields whose exact type
@@ -187,6 +199,23 @@ hs_admission hs_admit()
     return ticket;
 }
 
+bool hs_traceEnabled()
+{
+    char const* value = std::getenv("HOSIHIKARI_CONTAINER_TRACE");
+    return value != nullptr && *value != '\0';
+}
+
+void hs_trace(std::string const& line)
+{
+    if (!hs_traceEnabled()) {
+        return;
+    }
+    std::ofstream out("container_trace.log", std::ios::app);
+    if (out) {
+        out << line << '\n';
+    }
+}
+
 HosihikariStringView hs_view(std::string const& text)
 {
     return HosihikariStringView{text.data(), text.size()};
@@ -225,6 +254,35 @@ std::string hs_itemTypeName(::ItemStackBase const& stack)
     return item->namespace_ + ":" + raw;
 }
 
+HsActionMap const& hs_actionsOf(::InventoryTransaction const& transaction)
+{
+    return *reinterpret_cast<HsActionMap const*>(
+        reinterpret_cast<std::uint8_t const*>(&transaction) + hs_transactionActionsOffset);
+}
+
+void hs_traceTransaction(::InventoryTransaction const& transaction)
+{
+    auto const& entries = hs_actionsOf(transaction);
+    hs_trace(std::format("txn sources={}", entries.size()));
+    for (auto const& entry : entries) {
+        auto const& source  = entry.first;
+        auto const& actions = entry.second;
+        hs_trace(std::format("txn source cid={} type={} flags={} actions={}",
+            static_cast<int>(source.getContainerId()), static_cast<int>(source.getType()),
+            static_cast<int>(source.getFlags()), actions.size()));
+        for (auto const& action : actions) {
+            auto const& from    = action.getFromItem();
+            auto const& to      = action.getToItem();
+            bool const  hasFrom = hs_stackPresent(from);
+            bool const  hasTo   = hs_stackPresent(to);
+            hs_trace(std::format("txn action slot={} from='{}' x{} to='{}' x{}",
+                action.getSlot(), hasFrom ? hs_itemTypeName(from) : std::string{},
+                hasFrom ? static_cast<int>(from.count_) : 0, hasTo ? hs_itemTypeName(to) : std::string{},
+                hasTo ? static_cast<int>(to.count_) : 0));
+        }
+    }
+}
+
 bool hs_isPlayerOnlyContainer(int id)
 {
     switch (id) {
@@ -255,10 +313,29 @@ hs_open_container hs_readOpenContainer(::Player const& player)
 {
     hs_open_container result;
     auto const* raw = player.container_manager_.get();
+    if (hs_traceEnabled()) {
+        hs_trace(std::format("open raw={:x} player={:x}", reinterpret_cast<std::uintptr_t>(raw),
+            reinterpret_cast<std::uintptr_t>(&player)));
+    }
     if (raw == nullptr) {
         return result;
     }
     auto const* manager = reinterpret_cast<HsContainerManagerModel const*>(raw);
+    if (hs_traceEnabled()) {
+        hs_trace(std::format("manager player={:x} match={} id={} type={} screen_player={:x} screen_match={} owner_index={}",
+            reinterpret_cast<std::uintptr_t>(manager->player), manager->player == &player,
+            static_cast<int>(manager->containerId), static_cast<int>(manager->containerType),
+            reinterpret_cast<std::uintptr_t>(manager->screen.player), manager->screen.player == &player,
+            static_cast<int>(manager->screen.owner.index())));
+        auto const* words = reinterpret_cast<std::uint64_t const*>(raw);
+        for (std::size_t row = 0; row < 32; row += 8) {
+            std::string line = std::format("manager+{:03x}:", row * 8);
+            for (std::size_t col = 0; col < 8; ++col) {
+                line += std::format(" {:016x}", words[row + col]);
+            }
+            hs_trace(line);
+        }
+    }
     if (manager->player != &player) {
         return result;
     }
@@ -289,6 +366,9 @@ void hs_emit(
     event.amount    = amount;
     event.action    = action;
     auto ticket     = hs_admit();
+    if (hs_traceEnabled()) {
+        hs_trace(std::format("emit item={} amount={} action={} admitted={}", itemType, amount, action, ticket.active));
+    }
     if (!ticket) {
         return;
     }
@@ -315,6 +395,11 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
     std::string const name = player.name_;
     std::string const xuid = player.getXuid();
     std::string const world = hs_worldName(player);
+    if (hs_traceEnabled()) {
+        hs_trace(std::format("publish player={} xuid={} world={} open_valid={} open_id={} open_type={} has_block={} pos={},{},{} sources={}",
+            name, xuid, world, open.valid, open.containerId, open.containerType, open.hasBlock, open.x, open.y, open.z,
+            hs_actionsOf(transaction).size()));
+    }
 
     HosihikariContainerEvent base{};
     base.size           = sizeof(HosihikariContainerEvent);
@@ -325,18 +410,29 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
     base.world          = hs_view(world);
     base.container_type = open.containerType;
 
-    for (auto const& entry : transaction.actions_) {
+    for (auto const& entry : hs_actionsOf(transaction)) {
         auto const& source  = entry.first;
         auto const& actions = entry.second;
         int const   cid     = static_cast<int>(source.getContainerId());
+        bool const  trace   = hs_traceEnabled();
+        if (trace) {
+            hs_trace(std::format("source cid={} type={} actions={} player_only={}", cid,
+                static_cast<int>(source.getType()), actions.size(), hs_isPlayerOnlyContainer(cid)));
+        }
         if (hs_isPlayerOnlyContainer(cid)) {
             continue;
         }
         if (open.valid) {
             if (cid != open.containerId) {
+                if (trace) {
+                    hs_trace(std::format("source skipped cid={} != open_id={}", cid, open.containerId));
+                }
                 continue;
             }
         } else if (source.getType() != ::InventorySourceType::ContainerInventory) {
+            if (trace) {
+                hs_trace("source skipped non-container-inventory");
+            }
             continue;
         }
 
@@ -350,6 +446,9 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
             std::string const toType    = hasTo ? hs_itemTypeName(to) : std::string{};
             int const         fromCount = hasFrom ? static_cast<int>(from.count_) : 0;
             int const         toCount   = hasTo ? static_cast<int>(to.count_) : 0;
+            if (trace) {
+                hs_trace(std::format("action from='{}' x{} to='{}' x{}", fromType, fromCount, toType, toCount));
+            }
 
             auto emit = [&](std::string const& type, int amount, int actionKind) {
                 if (type.empty() || amount <= 0) {
@@ -405,6 +504,22 @@ std::int32_t hs_executeFullDetour(void* self, ::Player* player, bool isSenderAut
         try {
             hs_publishTransaction(*static_cast<::InventoryTransaction const*>(self), *player);
         } catch (...) {
+            if (hs_traceEnabled()) {
+                hs_trace("publish threw");
+            }
+        }
+    } else if (hs_traceEnabled()) {
+        hs_trace(std::format("executeFull result={} self={:x} player={:x}", result,
+            reinterpret_cast<std::uintptr_t>(self), reinterpret_cast<std::uintptr_t>(player)));
+        if (self != nullptr && player != nullptr) {
+            try {
+                auto const open = hs_readOpenContainer(*player);
+                hs_trace(std::format("failed open_valid={} open_id={} open_type={} has_block={} pos={},{},{}",
+                    open.valid, open.containerId, open.containerType, open.hasBlock, open.x, open.y, open.z));
+                hs_traceTransaction(*static_cast<::InventoryTransaction const*>(self));
+            } catch (...) {
+                hs_trace("failed txn trace threw");
+            }
         }
     }
     return result;
@@ -467,6 +582,10 @@ int hosihikari_endstone_container_attach(void* callback, void* user_data) noexce
         g_callback  = reinterpret_cast<HosihikariContainerCallback>(callback);
         g_userData  = user_data;
         g_accepting.store(true, std::memory_order_release);
+        if (hs_traceEnabled()) {
+            hs_trace(std::format("attach raw_target={:x} original={:x}", reinterpret_cast<std::uintptr_t>(target),
+                reinterpret_cast<std::uintptr_t>(original)));
+        }
         return 0;
     } catch (...) {
         setLastError("unknown native exception");
