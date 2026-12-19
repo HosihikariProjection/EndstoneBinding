@@ -1,6 +1,7 @@
 #include "inline_hook.h"
 
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 #include "hosihikari_abi.h"
@@ -319,22 +320,34 @@ bool plan_prologue(
     return count > 0 && covered <= 32;
 }
 
+// Follows plain jmp thunk chains (`E9 rel32`, `FF 25`). Funchook chains two hops when its hook
+// sits outside rel32 reach: the target jumps to a `FF 25` transit stub that holds the hook
+// address. Patching the transit itself would overwrite the pointer its relocated instruction
+// reads, so the chain is followed to the final code.
 void* unwrap_jump(void* fn)
 {
     auto* bytes = static_cast<std::uint8_t*>(fn);
-    if (bytes[0] == 0xE9) {
-        std::int32_t rel;
-        std::memcpy(&rel, bytes + 1, sizeof(rel));
-        return bytes + 5 + rel;
+    for (int hop = 0; hop < 8 && bytes != nullptr; ++hop) {
+        if (bytes[0] == 0xE9) {
+            std::int32_t rel;
+            std::memcpy(&rel, bytes + 1, sizeof(rel));
+            bytes = bytes + 5 + rel;
+            continue;
+        }
+        if (bytes[0] == 0xFF && bytes[1] == 0x25) {
+            std::int32_t rel;
+            std::memcpy(&rel, bytes + 2, sizeof(rel));
+            void* target = nullptr;
+            std::memcpy(&target, bytes + 6 + rel, sizeof(target));
+            if (target == nullptr || target == bytes) {
+                break;
+            }
+            bytes = static_cast<std::uint8_t*>(target);
+            continue;
+        }
+        break;
     }
-    if (bytes[0] == 0xFF && bytes[1] == 0x25) {
-        std::int32_t rel;
-        std::memcpy(&rel, bytes + 2, sizeof(rel));
-        void* target;
-        std::memcpy(&target, bytes + 6 + rel, sizeof(target));
-        return target;
-    }
-    return fn;
+    return bytes;
 }
 
 void* allocate_executable(std::size_t size)
@@ -343,6 +356,91 @@ void* allocate_executable(std::size_t size)
     return ::VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 #else
     return ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+}
+
+// Allocates executable memory within rel32 range of `near` so a trampoline that relocates
+// RIP-relative instructions can still reach its original destinations. VirtualAlloc(nullptr)
+// otherwise returns memory far from the loaded image.
+void* allocate_executable_near(std::size_t size, void const* anchor)
+{
+#if defined(_WIN32)
+    auto const target = reinterpret_cast<std::uintptr_t>(anchor);
+    constexpr std::uintptr_t reach = 0x70000000ull;
+    constexpr std::uintptr_t granularity = 0x10000ull;
+    auto const minimum = target > reach ? target - reach : granularity;
+    auto const maximum = target + reach;
+
+    auto scan = [&](std::uintptr_t begin, std::uintptr_t end) -> void* {
+        auto cursor = begin;
+        while (cursor < end) {
+            MEMORY_BASIC_INFORMATION info{};
+            if (::VirtualQuery(reinterpret_cast<void*>(cursor), &info, sizeof(info)) == 0) {
+                break;
+            }
+            auto const regionBegin = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+            auto const regionSize = static_cast<std::uintptr_t>(info.RegionSize);
+            if (regionSize == 0) {
+                break;
+            }
+            auto const regionEnd = regionBegin > ~std::uintptr_t{0} - regionSize
+                ? ~std::uintptr_t{0}
+                : regionBegin + regionSize;
+            if (info.State == MEM_FREE) {
+                auto candidate = regionBegin < begin ? begin : regionBegin;
+                candidate = (candidate + granularity - 1) & ~(granularity - 1);
+                if (candidate + size >= candidate && candidate + size <= regionEnd
+                    && candidate < end) {
+                    if (void* memory = ::VirtualAlloc(
+                            reinterpret_cast<void*>(candidate),
+                            size,
+                            MEM_COMMIT | MEM_RESERVE,
+                            PAGE_READWRITE
+                        )) {
+                        return memory;
+                    }
+                }
+            }
+            if (regionEnd <= cursor) {
+                break;
+            }
+            cursor = regionEnd;
+        }
+        return nullptr;
+    };
+
+    if (void* memory = scan(target, maximum)) {
+        return memory;
+    }
+    return scan(minimum, target);
+#else
+    auto const target = reinterpret_cast<std::uintptr_t>(anchor);
+    constexpr std::uintptr_t reach = 0x70000000ull;
+    constexpr std::uintptr_t granularity = 0x10000ull;
+    auto const pageSize = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+    auto const minimum = target > reach ? target - reach : pageSize;
+    auto const maximum = target + reach;
+    auto const aligned = (size + pageSize - 1) & ~(pageSize - 1);
+    for (std::uintptr_t delta = granularity; delta <= reach; delta += granularity) {
+        for (std::uintptr_t candidate : {target + delta, target - delta}) {
+            if (candidate < minimum || candidate >= maximum) {
+                continue;
+            }
+            candidate &= ~(granularity - 1);
+            void* memory = ::mmap(
+                reinterpret_cast<void*>(candidate),
+                aligned,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                -1,
+                0
+            );
+            if (memory != MAP_FAILED) {
+                return memory;
+            }
+        }
+    }
+    return ::mmap(nullptr, aligned, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 #endif
 }
 
@@ -541,7 +639,8 @@ bool prepare_installation(
         return false;
     }
 
-    auto* const stub = static_cast<std::uint8_t*>(allocate_executable(covered + resume_size));
+    auto* const stub =
+        static_cast<std::uint8_t*>(allocate_executable_near(covered + resume_size, target));
     if (stub == nullptr) {
         error = "execute memory allocation failed";
         return false;
