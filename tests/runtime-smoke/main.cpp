@@ -1044,7 +1044,7 @@ public:
                         const char* dirt    = "minecraft:dirt";
                         const char* sword   = "minecraft:diamond_sword";
                         auto        step = [&](const char* name, bool add, const char* w, const char* item, int amount,
-                                               int expectedStatus, int expectedChanged) {
+                                        int expectedStatus, int expectedChanged) {
                             int        value  = -1;
                             const int  status = call(add, w, item, amount, &value);
                             const bool ok     = status == expectedStatus && value == expectedChanged;
