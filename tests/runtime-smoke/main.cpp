@@ -1,6 +1,8 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <string>
 #include <variant>
 #include <vector>
@@ -969,17 +971,165 @@ public:
             out << "action_form.string_variant=" << (variantOk ? "ok" : "FAIL") << "\n";
             out << "callable.round_trip=" << (callableOk ? "ok" : "FAIL") << "\n";
 
-            out << "sec.end\n";
-            out.flush();
-            out << "result="
-                << (actualName == server.getName() && actualVersion == server.getVersion() && vectorsOk && compoundOk &&
-                            pluginsOk && sharedOk && objectivesOk && containersOk && banRoundTripOk && variantOk &&
-                            callableOk
-                        ? "OK"
-                        : "FAIL")
-                << "\n";
+            const bool baseOk = actualName == server.getName() && actualVersion == server.getVersion() && vectorsOk &&
+                                compoundOk && pluginsOk && sharedOk && objectivesOk && containersOk && banRoundTripOk &&
+                                variantOk && callableOk;
+            // No players are online during the smoke and spawn chunks are not loaded during
+            // onEnable, so force-load an area around the world spawn with a ticking area and
+            // run the block inventory check from the scheduler once chunks exist.
+            server.dispatchCommand(server.getCommandSender(), "tickingarea remove smoke_inv");
+            server.dispatchCommand(server.getCommandSender(), "tickingarea add -94 64 4 -94 64 4 smoke_inv");
+            auto attempts = std::make_shared<int>(0);
+            auto body     = std::make_shared<std::function<void()>>();
+            *body         = [this, shim, baseOk, attempts, body]() {
+                {
+                    auto& server = this->getServer();
+                    auto* overworld =
+                        server.getLevel() != nullptr ? server.getLevel()->getDimension("Overworld") : nullptr;
+                    if (overworld != nullptr && overworld->getLoadedChunks().empty() && *attempts < 40)
+                    {
+                        ++*attempts;
+                        server.getScheduler().runTaskLater(*this, *body, 20);
+                        return;
+                    }
+                }
+                std::ofstream out("shim-smoke-result.txt", std::ios::app);
+                try
+                {
+                    auto& server = this->getServer();
+                    out << "sec.block_inventory\n";
+                    out.flush();
+                    using BlockInvokeFn = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                                                  const char*, std::size_t, std::int32_t, std::int32_t*);
+                    using BlockInvokeErrorFn = const char* (*)();
+                    bool blockInventoryOk    = false;
+                    auto blockAdd            = reinterpret_cast<BlockInvokeFn>(
+                        GetProcAddress(shim, "hosihikari_endstone_block_inventory_add"));
+                    auto blockRemove = reinterpret_cast<BlockInvokeFn>(
+                        GetProcAddress(shim, "hosihikari_endstone_block_inventory_remove"));
+                    auto blockError = reinterpret_cast<BlockInvokeErrorFn>(
+                        GetProcAddress(shim, "hosihikari_endstone_block_inventory_last_error"));
+                    if (blockAdd && blockRemove && blockError && server.getLevel() != nullptr)
+                    {
+                        auto*        overworld = server.getLevel()->getDimension("Overworld");
+                        std::int32_t bx = -94, by = 64, bz = 4;
+                        std::string  placeResult = "no_dimension";
+                        if (overworld != nullptr)
+                        {
+                            auto chunks = overworld->getLoadedChunks();
+                            out << "block_inventory.chunks=" << chunks.size() << "\n";
+                            out.flush();
+                            if (!chunks.empty())
+                            {
+                                bx = chunks[0]->getX() * 16 + 8;
+                                bz = chunks[0]->getZ() * 16 + 8;
+                            }
+                            if (auto chestBlock = overworld->getBlockAt(bx, by, bz))
+                            {
+                                chestBlock->setType("minecraft:chest");
+                                placeResult = overworld->getBlockAt(bx, by, bz)->getType();
+                            }
+                        }
+                        out << "block_inventory.place=" << placeResult << " at " << bx << "," << by << "," << bz
+                            << "\n";
+                        out.flush();
 
-            FreeLibrary(shim);
+                        auto call = [&](bool add, const char* world, const char* item, int amount, int* changed) {
+                            return (add ? blockAdd : blockRemove)(world, std::strlen(world), bx, by, bz, item,
+                                                                  std::strlen(item), amount, changed);
+                        };
+
+                        bool        stepsOk = true;
+                        const char* world   = "Overworld";
+                        const char* dirt    = "minecraft:dirt";
+                        const char* sword   = "minecraft:diamond_sword";
+                        auto        step = [&](const char* name, bool add, const char* w, const char* item, int amount,
+                                               int expectedStatus, int expectedChanged) {
+                            int        value  = -1;
+                            const int  status = call(add, w, item, amount, &value);
+                            const bool ok     = status == expectedStatus && value == expectedChanged;
+                            out << "block_inventory." << name << "=" << (ok ? "ok" : "FAIL") << " status=" << status
+                                << " changed=" << value << "\n";
+                            out.flush();
+                            stepsOk = stepsOk && ok;
+                        };
+
+                        step("add_10", true, world, dirt, 10, 0, 10);
+                        step("add_54", true, world, dirt, 54, 0, 54);
+                        step("add_10b", true, world, dirt, 10, 0, 10);
+                        step("add_full_fill", true, world, dirt, 2000, 0, 1654);
+                        step("add_full", true, world, dirt, 1, 0, 0);
+                        step("remove_5", false, world, dirt, 5, 0, 5);
+                        step("remove_all", false, world, dirt, 5000, 0, 1723);
+                        step("remove_empty", false, world, dirt, 1, 0, 0);
+                        step("add_sword_2", true, world, sword, 2, 0, 2);
+                        step("remove_sword_1", false, world, sword, 1, 0, 1);
+                        step("remove_sword_rest", false, world, sword, 5, 0, 1);
+                        step("case_insensitive", true, "overworld", dirt, 1, 0, 1);
+                        step("case_insensitive_remove", false, "overworld", dirt, 1, 0, 1);
+                        step("zero_amount", true, world, dirt, 0, 0, 0);
+                        step("unknown_world", true, "NotAWorld", dirt, 1, 2, 0);
+                        step("unknown_item", true, world, "minecraft:not_an_item", 1, 4, 0);
+                        step("negative_amount", true, world, dirt, -1, 1, 0);
+                        step("air", true, world, "minecraft:air", 1, 1, 0);
+
+                        {
+                            int       value = -1;
+                            const int status =
+                                blockAdd(world, std::strlen(world), bx, by + 1, bz, dirt, std::strlen(dirt), 1, &value);
+                            const bool ok = status == 3 && value == 0;
+                            out << "block_inventory.not_container=" << (ok ? "ok" : "FAIL") << " status=" << status
+                                << "\n";
+                            out.flush();
+                            stepsOk = stepsOk && ok;
+                        }
+
+                        const char* errorText = blockError();
+                        out << "block_inventory.error=" << (errorText != nullptr ? errorText : "") << "\n";
+                        out.flush();
+                        stepsOk = stepsOk && errorText != nullptr && errorText[0] != '\0';
+
+                        if (overworld != nullptr)
+                        {
+                            if (auto cleanup = overworld->getBlockAt(bx, by, bz))
+                            {
+                                cleanup->setType("minecraft:air");
+                            }
+                        }
+
+                        blockInventoryOk = stepsOk && placeResult == "minecraft:chest";
+                    }
+
+                    out << "block_inventory=" << (blockInventoryOk ? "ok" : "FAIL") << "\n";
+                    out.flush();
+                    out << "sec.end\n";
+                    out.flush();
+                    out << "result=" << (baseOk && blockInventoryOk ? "OK" : "FAIL") << "\n";
+                    out.flush();
+                    out.close();
+                    FreeLibrary(shim);
+                    server.shutdown();
+                }
+                catch (std::exception const& exception)
+                {
+                    out << "exception=" << exception.what() << "\n";
+                    out << "result=FAIL\n";
+                    out.close();
+                    this->getServer().shutdown();
+                }
+            };
+            auto task = server.getScheduler().runTaskLater(*this, *body, 20);
+            out << "schedule.task=" << (task != nullptr) << "\n";
+            if (!task)
+            {
+                out << "result=FAIL\n";
+                out.flush();
+                out.close();
+                server.shutdown();
+                return;
+            }
+            out.flush();
+            return;
         }
         catch (std::exception const& exception)
         {
@@ -987,6 +1137,8 @@ public:
             out << "result=FAIL\n";
         }
 
+        out << "bottom.shutdown\n";
+        out.flush();
         out.close();
         server.shutdown();
     }
