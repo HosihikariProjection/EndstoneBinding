@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: HosihikariProjection/BindingGenerator
-          ref: f6c614e4e7b57eaf70c8b9dc8de95d313397d3ff
+          ref: 33fe8a95e4a0c6b16f2ee476b443017583b2bb74
           path: Binding.Generator
 
       - name: ABI contract
@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: HosihikariProjection/BindingGenerator
-          ref: f6c614e4e7b57eaf70c8b9dc8de95d313397d3ff
+          ref: 33fe8a95e4a0c6b16f2ee476b443017583b2bb74
           path: Binding.Generator
 
       - name: IR contract
