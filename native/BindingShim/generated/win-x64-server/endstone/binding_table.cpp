@@ -26542,19 +26542,24 @@ catch (...)
     return HosihikariStringView{nullptr, 0};
 }
 
-static void* hs_method_fd08901a(void* hs_self) try
+static void* hs_method_fd08901a(void* hs_self, bool* hs_hasValue) try
 {
     clearLastError();
-    return const_cast<void*>(static_cast<void const*>(&static_cast<endstone::PlayerInteractEvent const*>(hs_self)->getItem()));
+    auto result = static_cast<endstone::PlayerInteractEvent const*>(hs_self)->getItem();
+    *hs_hasValue = result.has_value();
+    if (!result) { return nullptr; }
+    return static_cast<void*>(new endstone::ItemStack(std::move(*result)));
 }
 catch (std::exception const& hs_error)
 {
     setLastError(hs_error.what());
+    if (hs_hasValue) { *hs_hasValue = false; }
     return nullptr;
 }
 catch (...)
 {
     setLastError("unknown native exception");
+    if (hs_hasValue) { *hs_hasValue = false; }
     return nullptr;
 }
 
@@ -34509,20 +34514,25 @@ catch (...)
     return nullptr;
 }
 
-static void* hs_method_b76a1d2a(void* hs_self) try
+static HosihikariStringView hs_method_b76a1d2a(void* hs_self, bool* hs_hasValue) try
 {
     clearLastError();
-    return const_cast<void*>(static_cast<void const*>(&static_cast<endstone::Skin const*>(hs_self)->getCapeId()));
+    auto result = static_cast<endstone::Skin const*>(hs_self)->getCapeId();
+    *hs_hasValue = result.has_value();
+    g_stringResult.assign(result ? result->data() : "", result ? result->size() : 0);
+    return HosihikariStringView{g_stringResult.data(), g_stringResult.size()};
 }
 catch (std::exception const& hs_error)
 {
     setLastError(hs_error.what());
-    return nullptr;
+    if (hs_hasValue) { *hs_hasValue = false; }
+    return HosihikariStringView{nullptr, 0};
 }
 catch (...)
 {
     setLastError("unknown native exception");
-    return nullptr;
+    if (hs_hasValue) { *hs_hasValue = false; }
+    return HosihikariStringView{nullptr, 0};
 }
 
 static void* hs_method_e317c5af(void* hs_self) try
