@@ -1591,7 +1591,7 @@ struct HosihikariBindingTableV1 {
     std::int32_t (*hs_method_d9ab8eaf)(void*);
     void* (*hs_method_9615d72c)(void*, bool*);
     HosihikariStringView (*hs_method_eda76496)(void*);
-    void* (*hs_method_fd08901a)(void*);
+    void* (*hs_method_fd08901a)(void*, bool*);
     bool (*hs_method_ccde37b2)(void*);
     bool (*hs_method_250987aa)(void*);
     void* (*hs_cast_5511c96b)(void*);
@@ -2058,7 +2058,7 @@ struct HosihikariBindingTableV1 {
     void (*hs_method_700a22f6)(void*, void*);
     void (*hs_destroy_477bc033)(void*);
     void* (*hs_create_f80c3f5d)(const char*, std::size_t, void*, const char*, std::size_t, void*, bool, bool);
-    void* (*hs_method_b76a1d2a)(void*);
+    HosihikariStringView (*hs_method_b76a1d2a)(void*, bool*);
     void* (*hs_method_e317c5af)(void*);
     HosihikariStringView (*hs_method_268c7ed5)(void*);
     void* (*hs_method_adc734db)(void*);

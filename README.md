@@ -14,8 +14,8 @@ The **Endstone** C++ interop surface for the Hosihikari projection: a CI-generat
 ## Current state
 
 - Interop: 245 generated C# files under `src/Hosihikari.Binding.Endstone.Interop/Generated/`.
-- Binding Shim: 2,422 functions in `native/BindingShim/generated/win-x64-server/endstone/`.
-- Coverage: 307 declarations and 1,968 members bound.
+- Binding Shim: 2,441 functions in `native/BindingShim/generated/win-x64-server/endstone/`.
+- Coverage: 307 declarations and 1,969 members bound.
 
 The shim is emitted in `--virtual-dispatch` mode. Inline members, virtual methods (including pure virtual interfaces), eligible template instances, inline/constexpr static fields, `std::optional<T>` parameters/results, `std::vector<T>` parameters/results, `std::unique_ptr<T>` results, `std::shared_ptr<T>` results, `nonstd::expected_lite::expected<T, std::string>` results, `std::variant<T...>` parameters/results, `NotNull`/`Nullable` shared handles, borrowed pointer sets, owned/shared element arrays, chrono time values, returned `std::function` callables, `unordered_map` parameters and results as dictionaries, `shared_ptr` parameters as shared handles, `unique_ptr` parameters as ownership transfers, and borrowed-string identifiers through holder-backed factories, namespace-level inline functions as `Functions` static classes, namespace-level comparison operators as static `operator_equal`-style methods, enum declarations as C# enums carrying their evaluated enumerators, and `ModalForm` controls through the typed form-control variant are projected; non-virtual out-of-line members remain Interop stubs with a reasoned `NotSupportedException` message and an `[Obsolete]` marker that raises CS0618 when called; a type with no usable member keeps its type identity and carries the same marker. Host-owned interface objects are not disposed; only objects created by the shim receive a disposer.
 

@@ -80,15 +80,11 @@ public sealed unsafe partial class Skin : global::System.IDisposable
         }
     }
 
-    public nint? getCapeId()
+    public string? getCapeId()
     {
-        var __hs_handle = NativeMethods.TablePtr->C0.hs_method_b76a1d2a((void*)__hosihikari_shim_handle);
-        if (__hs_handle == null)
-        {
-            NativeMethods.GetLastError();
-            return null;
-        }
-        return (nint)__hs_handle;
+        var __hs_hasValue = false;
+        var __hs_view = NativeMethods.TablePtr->C0.hs_method_b76a1d2a((void*)__hosihikari_shim_handle, &__hs_hasValue);
+        return __hs_hasValue ? global::System.Text.Encoding.UTF8.GetString(__hs_view.Data, checked((int)__hs_view.Size)) : null;
     }
 
     public global::Hosihikari.Binding.Endstone.Interop.endstone.Image? getCapeImage()
