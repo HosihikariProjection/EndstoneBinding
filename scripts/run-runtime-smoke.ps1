@@ -5,6 +5,7 @@ param(
     [string]$EndstoneRoot,
     [string]$Python = "python",
     [string]$GeneratorRoot = "",
+    [string]$LlvmRoot = "",
     [int]$TimeoutSeconds = 180
 )
 
@@ -19,18 +20,23 @@ if ([string]::IsNullOrWhiteSpace($GeneratorRoot)) {
     $GeneratorRoot = (Resolve-Path $GeneratorRoot).Path
 }
 
+$BuildArguments = @{}
+if (-not [string]::IsNullOrWhiteSpace($LlvmRoot)) {
+    $BuildArguments["LlvmRoot"] = (Resolve-Path $LlvmRoot).Path
+}
+
 dotnet build (Join-Path $RepoRoot "Hosihikari.Binding.Endstone.slnx") -c Release --nologo -v:q
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet build failed with exit code $LASTEXITCODE."
 }
-& (Join-Path $RepoRoot "native\BindingShim\build.ps1") -EndstoneRoot $EndstoneRoot -GeneratorRoot $GeneratorRoot
+& (Join-Path $RepoRoot "native\BindingShim\build.ps1") -EndstoneRoot $EndstoneRoot -GeneratorRoot $GeneratorRoot @BuildArguments
 if ($LASTEXITCODE -ne 0) {
     throw "the shim build failed with exit code $LASTEXITCODE."
 }
 
 $PluginDirectory = Join-Path $RepoRoot "artifacts\runtime-smoke"
 $PluginDll = Join-Path $PluginDirectory "shim_smoke.dll"
-& (Join-Path $PSScriptRoot "..\tests\runtime-smoke\build.ps1") -EndstoneRoot $EndstoneRoot -OutputDll $PluginDll
+& (Join-Path $PSScriptRoot "..\tests\runtime-smoke\build.ps1") -EndstoneRoot $EndstoneRoot -OutputDll $PluginDll @BuildArguments
 if ($LASTEXITCODE -ne 0) {
     throw "the smoke plugin build failed with exit code $LASTEXITCODE."
 }
@@ -59,7 +65,10 @@ $Process = Start-Process `
 $Deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
 while ([DateTime]::UtcNow -lt $Deadline) {
     if (Test-Path $ResultPath) {
-        break
+        $Partial = Get-Content $ResultPath -Raw -ErrorAction SilentlyContinue
+        if ($Partial -match '(?m)^result=(OK|FAIL)\s*$') {
+            break
+        }
     }
 
     if ($Process.HasExited) {
@@ -70,8 +79,11 @@ while ([DateTime]::UtcNow -lt $Deadline) {
 }
 
 if (-not $Process.HasExited) {
-    $Process.Kill()
-    $Process.WaitForExit(10000) | Out-Null
+    $Process.WaitForExit(5000) | Out-Null
+    if (-not $Process.HasExited) {
+        $Process.Kill()
+        $Process.WaitForExit(10000) | Out-Null
+    }
 }
 
 if (-not (Test-Path $ResultPath)) {

@@ -37,7 +37,8 @@ if (-not (Test-Path (Join-Path $ShimDirectory "binding_table.cpp"))) {
     -AdditionalSource @(
         (Join-Path $PSScriptRoot "inline_hook.cpp"),
         (Join-Path $PSScriptRoot "hook_bridge.cpp"),
-        (Join-Path $PSScriptRoot "container_bridge.cpp")
+        (Join-Path $PSScriptRoot "container_bridge.cpp"),
+        (Join-Path $PSScriptRoot "block_inventory_bridge.cpp")
     )
 
 if ($TestHookBridge) {
