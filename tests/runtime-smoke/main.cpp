@@ -4,6 +4,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -284,6 +286,142 @@ void smokeSubmitRelease(void*)
 }
 void smokeNoopMessage(void*, void*)
 {
+}
+
+void pushVarUInt(std::vector<std::uint8_t>& out, std::uint32_t value)
+{
+    do
+    {
+        std::uint8_t byte = static_cast<std::uint8_t>(value & 0x7F);
+        value >>= 7;
+        if (value != 0)
+        {
+            byte |= 0x80;
+        }
+        out.push_back(byte);
+    } while (value != 0);
+}
+
+void pushZigZag32(std::vector<std::uint8_t>& out, std::int32_t value)
+{
+    const auto raw  = static_cast<std::uint32_t>(value);
+    const auto sign = value < 0 ? 0xFFFFFFFFU : 0U;
+    pushVarUInt(out, (raw << 1) ^ sign);
+}
+
+void pushString(std::vector<std::uint8_t>& out, const std::string& value)
+{
+    pushVarUInt(out, static_cast<std::uint32_t>(value.size()));
+    out.insert(out.end(), value.begin(), value.end());
+}
+
+void pushTagHeader(std::vector<std::uint8_t>& out, std::uint8_t type, const char* name)
+{
+    out.push_back(type);
+    pushString(out, name);
+}
+
+void pushByteTag(std::vector<std::uint8_t>& out, const char* name, std::uint8_t value)
+{
+    pushTagHeader(out, 1, name);
+    out.push_back(value);
+}
+
+void pushIntTag(std::vector<std::uint8_t>& out, const char* name, std::int32_t value)
+{
+    pushTagHeader(out, 3, name);
+    pushZigZag32(out, value);
+}
+
+void pushStringTag(std::vector<std::uint8_t>& out, const char* name, const std::string& value)
+{
+    pushTagHeader(out, 8, name);
+    pushString(out, value);
+}
+
+void pushSignSide(std::vector<std::uint8_t>& out, const char* name, const char* text)
+{
+    pushTagHeader(out, 10, name);
+    pushStringTag(out, "Text", text);
+    pushByteTag(out, "HideGlowOutline", 0);
+    pushIntTag(out, "SignTextColor", -16777216);
+    pushStringTag(out, "TextOwner", "smoke");
+    pushTagHeader(out, 4, "LongValue");
+    out.push_back(0);
+    pushTagHeader(out, 5, "FloatValue");
+    out.insert(out.end(), 4, 0);
+    pushTagHeader(out, 6, "DoubleValue");
+    out.insert(out.end(), 8, 0);
+    pushTagHeader(out, 7, "ByteArray");
+    pushZigZag32(out, 2);
+    out.push_back(1);
+    out.push_back(2);
+    pushTagHeader(out, 9, "ListValue");
+    out.push_back(1);
+    pushZigZag32(out, 1);
+    out.push_back(0);
+    pushTagHeader(out, 10, "Nested");
+    out.push_back(0);
+    pushTagHeader(out, 11, "IntArray");
+    pushZigZag32(out, 1);
+    out.insert(out.end(), 4, 0);
+    pushTagHeader(out, 12, "LongArray");
+    pushZigZag32(out, 1);
+    out.insert(out.end(), 8, 0);
+    out.push_back(0);
+}
+
+std::vector<std::uint8_t> buildSignBlockActorData(
+    std::int32_t x, std::int32_t y, std::int32_t z, const char* front, bool hasFront, const char* back, bool hasBack)
+{
+    std::vector<std::uint8_t> out;
+    pushZigZag32(out, x);
+    pushZigZag32(out, y);
+    pushZigZag32(out, z);
+    out.push_back(10);
+    pushString(out, "");
+    if (hasFront)
+    {
+        pushSignSide(out, "FrontText", front);
+    }
+    if (hasBack)
+    {
+        pushSignSide(out, "BackText", back);
+    }
+    pushByteTag(out, "IsWaxed", 0);
+    pushTagHeader(out, 4, "LockedForEditingBy");
+    out.push_back(0);
+    pushStringTag(out, "id", "Sign");
+    pushIntTag(out, "x", x);
+    pushIntTag(out, "y", y);
+    pushIntTag(out, "z", z);
+    out.push_back(0);
+    return out;
+}
+
+std::vector<std::uint8_t> buildOpenSign(std::int32_t x, std::int32_t y, std::int32_t z, bool isFront)
+{
+    std::vector<std::uint8_t> out;
+    pushZigZag32(out, x);
+    pushZigZag32(out, y);
+    pushZigZag32(out, z);
+    out.push_back(isFront ? 1 : 0);
+    return out;
+}
+
+std::vector<std::string> splitNulLines(const char* data, std::size_t size, std::size_t count)
+{
+    std::vector<std::string> lines;
+    std::size_t              start = 0;
+    for (std::size_t index = 0; index < size && lines.size() < count; ++index)
+    {
+        if (data[index] == '\0')
+        {
+            lines.emplace_back(data + start, index - start);
+            start = index + 1;
+        }
+    }
+    return lines;
 }
 } // namespace
 
@@ -1003,6 +1141,7 @@ public:
                                                   const char*, std::size_t, std::int32_t, std::int32_t*);
                     using BlockInvokeErrorFn = const char* (*)();
                     bool blockInventoryOk    = false;
+                    bool signBridgeOk        = false;
                     auto blockAdd            = reinterpret_cast<BlockInvokeFn>(
                         GetProcAddress(shim, "hosihikari_endstone_block_inventory_add"));
                     auto blockRemove = reinterpret_cast<BlockInvokeFn>(
@@ -1098,13 +1237,229 @@ public:
                         }
 
                         blockInventoryOk = stepsOk && placeResult == "minecraft:chest";
+
+                        out << "sec.sign\n";
+                        out.flush();
+                        using SignReadFn   = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                                                   char*, std::size_t, std::size_t*);
+                        using SignErrorFn  = const char* (*)();
+                        using ActorStateFn = int (*)(const void*, int*);
+                        auto signRead =
+                            reinterpret_cast<SignReadFn>(GetProcAddress(shim, "hosihikari_endstone_sign_read"));
+                        auto signError =
+                            reinterpret_cast<SignErrorFn>(GetProcAddress(shim, "hosihikari_endstone_sign_last_error"));
+                        auto actorState =
+                            reinterpret_cast<ActorStateFn>(GetProcAddress(shim, "hosihikari_endstone_actor_state"));
+                        auto actorStateError = reinterpret_cast<SignErrorFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_actor_state_last_error"));
+                        bool signApiOk = signRead && signError && actorState && actorStateError && overworld != nullptr;
+                        out << "sign.exports=" << (signApiOk ? "ok" : "FAIL") << "\n";
+                        out.flush();
+                        bool readOk  = false;
+                        bool actorOk = false;
+                        if (signApiOk)
+                        {
+                            const char* world = "Overworld";
+                            if (auto signBlock = overworld->getBlockAt(bx, by, bz))
+                            {
+                                signBlock->setType("minecraft:standing_sign");
+                            }
+                            std::string signType = overworld->getBlockAt(bx, by, bz)->getType();
+                            out << "sign.place=" << signType << "\n";
+                            out.flush();
+
+                            std::size_t need    = 0;
+                            const int   querySt = signRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &need);
+                            std::vector<char> buffer(need ? need : 1, 'x');
+                            std::size_t       filled = 0;
+                            const int         readSt =
+                                signRead(world, std::strlen(world), bx, by, bz, buffer.data(), buffer.size(), &filled);
+                            bool allZero = filled == 8;
+                            for (std::size_t index = 0; index < filled; ++index)
+                            {
+                                allZero = allZero && buffer[index] == '\0';
+                            }
+                            char        small[4]{};
+                            std::size_t smallLen = 0;
+                            const int   smallSt  = signRead(world, std::strlen(world), bx, by, bz, small, 4, &smallLen);
+                            std::size_t nonLen   = 0;
+                            const int nonSt = signRead(world, std::strlen(world), bx, by + 1, bz, nullptr, 0, &nonLen);
+                            std::size_t worldLen  = 0;
+                            const int   worldSt   = signRead("NotAWorld", 9, bx, by, bz, nullptr, 0, &worldLen);
+                            const char* errorText = signError();
+                            readOk = querySt == 0 && need == 8 && readSt == 0 && allZero && smallSt == 1 &&
+                                     smallLen == 8 && nonSt == 3 && worldSt == 2 && errorText != nullptr &&
+                                     errorText[0] != '\0';
+                            out << "sign_read.query_status=" << querySt << " need=" << need << " read_status=" << readSt
+                                << " filled=" << filled << " small_status=" << smallSt << " small_len=" << smallLen
+                                << " non_sign=" << nonSt << " world=" << worldSt << "\n";
+                            out << "sign_read=" << (readOk ? "ok" : "FAIL") << "\n";
+                            out.flush();
+
+                            int   flag      = -1;
+                            bool  nullOk    = actorState(nullptr, &flag) == 1 && flag == 0;
+                            int   state     = -1;
+                            int   spawnedSt = -1;
+                            int   threadSt  = -1;
+                            auto* sheep =
+                                overworld->spawnActor(endstone::Location(*overworld, bx + 1.5f, by + 1.0f, bz + 1.5f),
+                                                              "minecraft:sheep");
+                            if (sheep)
+                            {
+                                spawnedSt = actorState(sheep, &state);
+                                std::thread worker([&] {
+                                    int tmp  = -1;
+                                    threadSt = actorState(sheep, &tmp);
+                                });
+                                worker.join();
+                                sheep->remove();
+                            }
+                            const char* actorError = actorStateError();
+                            actorOk                = nullOk && spawnedSt == 0 && state == 0 && threadSt == 5;
+                            out << "actor_state.null_ok=" << nullOk << " status=" << spawnedSt << " state=" << state
+                                << " wrong_thread=" << threadSt
+                                << " error=" << (actorError != nullptr ? actorError : "") << "\n";
+                            out << "actor_state=" << (actorOk ? "ok" : "FAIL") << "\n";
+                            out.flush();
+
+                            if (auto cleanup = overworld->getBlockAt(bx, by, bz))
+                            {
+                                cleanup->setType("minecraft:air");
+                            }
+                            signBridgeOk = readOk && actorOk;
+                        }
                     }
 
                     out << "block_inventory=" << (blockInventoryOk ? "ok" : "FAIL") << "\n";
                     out.flush();
+
+                    out << "sec.sign_packet\n";
+                    out.flush();
+                    {
+                        using OpenPacketFn = int (*)(const void*, int*, int*, int*, int*);
+                        struct NativeSignEditInfo
+                        {
+                            int x;
+                            int y;
+                            int z;
+                            int is_front;
+                        };
+                        using EditPacketFn =
+                            int (*)(const void*, NativeSignEditInfo*, char*, std::size_t, std::size_t*);
+                        auto openPacket = reinterpret_cast<OpenPacketFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_sign_open_packet"));
+                        auto editPacket = reinterpret_cast<EditPacketFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_sign_edit_packet"));
+                        bool               packetOk   = openPacket && editPacket;
+                        bool               frontOk    = false;
+                        bool               backOk     = false;
+                        int                ignored    = -1;
+                        int                malformed  = -1;
+                        bool               openOk     = false;
+                        bool               openBackOk = false;
+                        int                openOther  = -1;
+                        int                openBad    = -1;
+                        const std::int32_t px = -94, py = 70, pz = 4;
+                        if (packetOk)
+                        {
+                            auto payload = buildSignBlockActorData(px, py, pz, "Front A\nFront B\n\nFront D", true,
+                                                                           "Back 1\nBack 2\nBack 3\nBack 4", true);
+                            endstone::PacketReceiveEvent event{nullptr, 56,
+                                                               std::string_view(reinterpret_cast<const char*>(
+                                                                                    payload.data()),
+                                                                                        payload.size()),
+                                                               endstone::SocketAddress{}, 0};
+                            NativeSignEditInfo           info{};
+                            std::size_t                  need    = 0;
+                            const int                    querySt = editPacket(&event, &info, nullptr, 0, &need);
+                            std::vector<char>            lines(need ? need : 1);
+                            std::size_t                  written = 0;
+                            const int   editSt = editPacket(&event, &info, lines.data(), lines.size(), &written);
+                            const auto  parsed = splitNulLines(lines.data(), written, 4);
+                            char        small[4]{};
+                            std::size_t smallLen = 0;
+                            const int   smallSt  = editPacket(&event, &info, small, 4, &smallLen);
+                            frontOk = querySt == 0 && need == written && editSt == 0 && info.x == px && info.y == py &&
+                                      info.z == pz && info.is_front == 1 && smallSt == 1 && smallLen == need &&
+                                      parsed == std::vector<std::string>{"Front A", "Front B", "", "Front D"};
+                            out << "sign_packet.front=" << (frontOk ? "ok" : "FAIL") << " query=" << querySt
+                                << " status=" << editSt << " need=" << need << " written=" << written
+                                << " face=" << info.is_front << " small=" << smallSt << "\n";
+                            out.flush();
+
+                            auto backPayload = buildSignBlockActorData(px, py, pz, "", false, "Back 1\nBack 2\n", true);
+                            endstone::PacketReceiveEvent backEvent{nullptr, 56,
+                                                                   std::string_view(reinterpret_cast<const char*>(
+                                                                                        backPayload.data()),
+                                                                                            backPayload.size()),
+                                                                   endstone::SocketAddress{}, 0};
+                            NativeSignEditInfo           backInfo{};
+                            std::size_t                  backNeed = 0;
+                            const int         backQuerySt = editPacket(&backEvent, &backInfo, nullptr, 0, &backNeed);
+                            std::vector<char> backLines(backNeed ? backNeed : 1);
+                            std::size_t       backWritten = 0;
+                            const int         backSt =
+                                editPacket(&backEvent, &backInfo, backLines.data(), backLines.size(), &backWritten);
+                            const auto backParsed = splitNulLines(backLines.data(), backWritten, 4);
+                            backOk                = backQuerySt == 0 && backNeed == backWritten && backSt == 0 &&
+                                     backInfo.is_front == 0 &&
+                                     backParsed == std::vector<std::string>{"Back 1", "Back 2", "", ""};
+                            out << "sign_packet.back=" << (backOk ? "ok" : "FAIL") << " query=" << backQuerySt
+                                << " status=" << backSt << " need=" << backNeed << " written=" << backWritten
+                                << " face=" << backInfo.is_front << "\n";
+                            out.flush();
+
+                            endstone::PacketReceiveEvent other{nullptr, 1, std::string_view(),
+                                                               endstone::SocketAddress{}, 0};
+                            std::size_t                  infoNeed = 0;
+                            ignored                               = editPacket(&other, &info, nullptr, 0, &infoNeed);
+                            std::string                  badBytes("\x01\x02", 2);
+                            endstone::PacketReceiveEvent bad{nullptr, 56, std::string_view(badBytes),
+                                                             endstone::SocketAddress{}, 0};
+                            malformed = editPacket(&bad, &info, nullptr, 0, &infoNeed);
+
+                            auto                      openPayload = buildOpenSign(px, py, pz, true);
+                            endstone::PacketSendEvent openEvent{nullptr, 303,
+                                                                std::string_view(reinterpret_cast<const char*>(
+                                                                                     openPayload.data()),
+                                                                                         openPayload.size()),
+                                                                endstone::SocketAddress{}, 0};
+                            int                       ox = 0, oy = 0, oz = 0, of = -1;
+                            const int                 openSt = openPacket(&openEvent, &ox, &oy, &oz, &of);
+                            openOk = openSt == 0 && ox == px && oy == py && oz == pz && of == 1;
+
+                            auto                      openBackPayload = buildOpenSign(px, py, pz, false);
+                            endstone::PacketSendEvent openBackEvent{nullptr, 303,
+                                                                    std::string_view(reinterpret_cast<const char*>(
+                                                                                         openBackPayload.data()),
+                                                                                             openBackPayload.size()),
+                                                                    endstone::SocketAddress{}, 0};
+                            int                       bx2 = 0, by2 = 0, bz2 = 0, bf = -1;
+                            const int                 openBackSt = openPacket(&openBackEvent, &bx2, &by2, &bz2, &bf);
+                            openBackOk = openBackSt == 0 && bx2 == px && by2 == py && bz2 == pz && bf == 0;
+
+                            endstone::PacketSendEvent openOtherEvent{nullptr, 1, std::string_view(),
+                                                                     endstone::SocketAddress{}, 0};
+                            openOther = openPacket(&openOtherEvent, nullptr, nullptr, nullptr, nullptr);
+                            std::string               badOpenBytes("\x01", 1);
+                            endstone::PacketSendEvent openBadEvent{nullptr, 303, std::string_view(badOpenBytes),
+                                                                   endstone::SocketAddress{}, 0};
+                            openBad = openPacket(&openBadEvent, nullptr, nullptr, nullptr, nullptr);
+
+                            packetOk = frontOk && backOk && ignored == 2 && malformed == 6 && openOk && openBackOk &&
+                                       openOther == 2 && openBad == 6;
+                        }
+                        out << "sign_packet.ignored=" << ignored << " malformed=" << malformed
+                            << " open=" << (openOk ? "ok" : "FAIL") << " open_back=" << (openBackOk ? "ok" : "FAIL")
+                            << " open_other=" << openOther << " open_bad=" << openBad << "\n";
+                        out << "sign_packet=" << (packetOk ? "ok" : "FAIL") << "\n";
+                        out.flush();
+                        signBridgeOk = signBridgeOk && packetOk;
+                    }
+
                     out << "sec.end\n";
                     out.flush();
-                    out << "result=" << (baseOk && blockInventoryOk ? "OK" : "FAIL") << "\n";
+                    out << "result=" << (baseOk && blockInventoryOk && signBridgeOk ? "OK" : "FAIL") << "\n";
                     out.flush();
                     out.close();
                     FreeLibrary(shim);
