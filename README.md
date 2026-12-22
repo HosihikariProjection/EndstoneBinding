@@ -13,7 +13,7 @@ The **Endstone** C++ interop surface for the Hosihikari projection: a CI-generat
 
 ## Current state
 
-- Interop: 245 generated C# files under `src/Hosihikari.Binding.Endstone.Interop/Generated/`.
+- Interop: 245 generated C# files under `src/Hosihikari.Binding.Endstone.Interop/Generated/`. A hand-written partial `Player.cs` adds `sendPacket(int, ReadOnlySpan<byte>)`, forwarding raw bytes to the existing binary-safe table entry without UTF-8 encoding.
 - Binding Shim: 2,441 functions in `native/BindingShim/generated/win-x64-server/endstone/`.
 - Coverage: 307 declarations and 1,969 members bound.
 
