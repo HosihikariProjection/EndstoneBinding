@@ -35462,20 +35462,29 @@ catch (...)
     return false;
 }
 
-static void* hs_method_ac3efcfe(void* hs_self) try
+static HosihikariArrayView hs_method_ac3efcfe(void* hs_self) try
 {
     clearLastError();
-    return const_cast<void*>(static_cast<void const*>(&static_cast<endstone::Translatable const*>(hs_self)->getParameters()));
+    thread_local std::vector<std::string> hs_arrayStrings;
+    thread_local std::vector<HosihikariStringView> hs_arrayViews;
+    auto result = static_cast<endstone::Translatable const*>(hs_self)->getParameters();
+    hs_arrayStrings.clear();
+    hs_arrayViews.clear();
+    hs_arrayStrings.reserve(result.size());
+    for (auto const& item : result) { hs_arrayStrings.emplace_back(item.data(), item.size()); }
+    hs_arrayViews.reserve(hs_arrayStrings.size());
+    for (auto const& item : hs_arrayStrings) { hs_arrayViews.push_back(HosihikariStringView{item.data(), item.size()}); }
+    return HosihikariArrayView{hs_arrayViews.data(), hs_arrayViews.size()};
 }
 catch (std::exception const& hs_error)
 {
     setLastError(hs_error.what());
-    return nullptr;
+    return HosihikariArrayView{nullptr, 0};
 }
 catch (...)
 {
     setLastError("unknown native exception");
-    return nullptr;
+    return HosihikariArrayView{nullptr, 0};
 }
 
 static HosihikariStringView hs_method_ec0d4ffa(void* hs_self) try

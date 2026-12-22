@@ -2116,7 +2116,7 @@ struct HosihikariBindingTableV1 {
     void (*hs_destroy_417367bd)(void*);
     void* (*hs_create_6641a0a9)(const char*, std::size_t, const HosihikariStringView*, std::size_t);
     bool (*hs_method_32afdbcb)(void*);
-    void* (*hs_method_ac3efcfe)(void*);
+    HosihikariArrayView (*hs_method_ac3efcfe)(void*);
     HosihikariStringView (*hs_method_ec0d4ffa)(void*);
     void (*hs_destroy_3a14fdeb)(void*);
     void* (*hs_method_aec4c3c3)(void*);
