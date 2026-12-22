@@ -193,6 +193,7 @@ EOF
     "$script_root/hook_bridge.cpp" \
     "$script_root/container_bridge.cpp" \
     "$script_root/block_inventory_bridge.cpp" \
+    "$script_root/sign_bridge.cpp" \
     -o "$output" \
     -ldl
 
@@ -202,7 +203,7 @@ if command -v nm >/dev/null 2>&1; then
         echo "The built shim does not export hosihikari_get_binding_table_v1." >&2
         exit 1
     fi
-    for symbol in hosihikari_endstone_get_server hosihikari_endstone_get_command_map hosihikari_endstone_command_executor_create hosihikari_endstone_plugin_command_adopt hosihikari_endstone_hook_prepare hosihikari_endstone_hook_commit hosihikari_endstone_hook_unhook hosihikari_endstone_hook_last_error hosihikari_endstone_module_base hosihikari_endstone_container_attach hosihikari_endstone_container_detach hosihikari_endstone_container_last_error hosihikari_endstone_block_inventory_add hosihikari_endstone_block_inventory_remove hosihikari_endstone_block_inventory_last_error; do
+    for symbol in hosihikari_endstone_get_server hosihikari_endstone_get_command_map hosihikari_endstone_command_executor_create hosihikari_endstone_plugin_command_adopt hosihikari_endstone_hook_prepare hosihikari_endstone_hook_commit hosihikari_endstone_hook_unhook hosihikari_endstone_hook_last_error hosihikari_endstone_module_base hosihikari_endstone_container_attach hosihikari_endstone_container_detach hosihikari_endstone_container_last_error hosihikari_endstone_block_inventory_add hosihikari_endstone_block_inventory_remove hosihikari_endstone_block_inventory_last_error hosihikari_endstone_actor_state hosihikari_endstone_actor_state_last_error hosihikari_endstone_sign_read hosihikari_endstone_sign_last_error hosihikari_endstone_sign_open_packet hosihikari_endstone_sign_edit_packet; do
         if ! printf '%s\n' "$exports" | grep -q "$symbol"; then
             echo "The built shim does not export $symbol." >&2
             exit 1
