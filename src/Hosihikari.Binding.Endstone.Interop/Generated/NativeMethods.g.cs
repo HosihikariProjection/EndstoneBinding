@@ -2114,7 +2114,7 @@ public static unsafe class NativeMethods
         public delegate* unmanaged[Cdecl]<void*, void> hs_destroy_417367bd;
         public delegate* unmanaged[Cdecl]<byte*, nuint, global::Hosihikari.Binding.Abi.StringView*, nuint, void*> hs_create_6641a0a9;
         public delegate* unmanaged[Cdecl]<void*, byte> hs_method_32afdbcb;
-        public delegate* unmanaged[Cdecl]<void*, void*> hs_method_ac3efcfe;
+        public delegate* unmanaged[Cdecl]<void*, global::Hosihikari.Binding.Abi.ArrayView> hs_method_ac3efcfe;
         public delegate* unmanaged[Cdecl]<void*, global::Hosihikari.Binding.Abi.StringView> hs_method_ec0d4ffa;
         public delegate* unmanaged[Cdecl]<void*, void> hs_destroy_3a14fdeb;
         public delegate* unmanaged[Cdecl]<void*, void*> hs_method_aec4c3c3;
