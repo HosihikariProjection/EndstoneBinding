@@ -13,7 +13,7 @@
 
 ## 当前状态
 
-- Interop：`src/Hosihikari.Binding.Endstone.Interop/Generated/` 下 245 个生成 C# 文件。
+- Interop：`src/Hosihikari.Binding.Endstone.Interop/Generated/` 下 245 个生成 C# 文件。手写 partial `Player.cs` 提供 `sendPacket(int, ReadOnlySpan<byte>)`，把原始字节直接传给已有的二进制安全表项，不做 UTF-8 编码。
 - 绑定垫片：`native/BindingShim/generated/win-x64-server/endstone/` 中 2,441 个函数。
 - 覆盖：307 条声明、1,969 条成员已绑定。
 
