@@ -3,6 +3,7 @@ param(
     [string]$EndstoneRoot,
     [Parameter(Mandatory = $true)]
     [string]$OutputDll,
+    [string]$EndstoneDepsRoot = "",
     [string]$LlvmRoot = "$env:LOCALAPPDATA\Temp\hosihikari-llvm\clang+llvm-23.1.0-x86_64-pc-windows-msvc"
 )
 
@@ -11,6 +12,29 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $EndstoneRoot = (Resolve-Path $EndstoneRoot).Path
 $IncludeRoot = Join-Path $EndstoneRoot "include"
+if ([string]::IsNullOrWhiteSpace($EndstoneDepsRoot)) {
+    $EndstoneDepsRoot = Join-Path $RepoRoot "..\Binding.Generator\artifacts\endstone-deps"
+}
+$EndstoneDepsRoot = (Resolve-Path $EndstoneDepsRoot -ErrorAction SilentlyContinue).Path
+if ([string]::IsNullOrWhiteSpace($EndstoneDepsRoot)) {
+    throw "Endstone dependencies were not found; run Binding.Generator/frontend/fetch-endstone-deps.ps1 or pass -EndstoneDepsRoot."
+}
+$InternalIncludes = @("/I", (Join-Path $EndstoneRoot "src"))
+foreach ($relative in @(
+    "boost\boost_1_91_0",
+    "glm\glm-1.0.3",
+    "gsl\GSL-4.2.2\include",
+    "entt\entt-3.16.0\src",
+    "cpptrace\cpptrace-1.0.4\include",
+    "concurrentqueue\concurrentqueue-1.0.4",
+    "raknet\RakNet-1a169895a900c9fc4841c556e16514182b75faf8\Source"
+)) {
+    $dependency = Join-Path $EndstoneDepsRoot $relative
+    if (-not (Test-Path $dependency)) {
+        throw "Endstone dependency headers were not found at $dependency."
+    }
+    $InternalIncludes += @("/I", $dependency)
+}
 $OutputDll = [System.IO.Path]::GetFullPath($OutputDll)
 New-Item -ItemType Directory -Force -Path (Split-Path $OutputDll -Parent) | Out-Null
 
@@ -215,8 +239,11 @@ $Args = @(
     "/LD",
     "/DNOMINMAX",
     "/DWIN32_LEAN_AND_MEAN",
+    "/DENTT_SPARSE_PAGE=2048",
+    "/DENTT_NO_MIXIN",
     "/I", $IncludeRoot,
-    "/I", (Join-Path $IncludeRoot "endstone"),
+    "/I", (Join-Path $IncludeRoot "endstone")
+) + $InternalIncludes + @(
     "/I", (Join-Path $RepoRoot "native\BindingShim\generated\win-x64-server\endstone"),
     "/I", $GeneratedRoot,
     "/DHS_NAME_INDEX=$(Resolve-TableField $NameMatch.Groups[1].Value)",

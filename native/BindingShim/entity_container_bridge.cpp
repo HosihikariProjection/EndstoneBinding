@@ -113,15 +113,25 @@ static_assert(sizeof(::CompassSpriteCalculator) == 32, "CompassSpriteCalculator 
 constexpr std::size_t hs_actorHandleOffset  = sizeof(endstone::Actor) + sizeof(void*);
 constexpr std::size_t hs_playerHandleOffset = sizeof(endstone::Player) + sizeof(void*);
 
-constexpr std::size_t hs_itemFrameItemPrefix = sizeof(::VanillaBlockActor) + sizeof(::ClockSpriteCalculator) +
-                                               sizeof(::CompassSpriteCalculator) * 2 + sizeof(bool);
+constexpr std::size_t hs_alignUp(std::size_t value, std::size_t alignment)
+{
+    return (value + alignment - 1) / alignment * alignment;
+}
+
+// ItemFrameBlockActor stores the two CompassSpriteCalculator fields at an 8-byte
+// boundary after the 12-byte ClockSpriteCalculator, and the bool before mItem is
+// followed by padding to ItemInstance's alignment.
+constexpr std::size_t hs_itemFrameCompassOffset =
+    hs_alignUp(sizeof(::VanillaBlockActor) + sizeof(::ClockSpriteCalculator), alignof(::CompassSpriteCalculator));
 constexpr std::size_t hs_itemFrameItemOffset =
-    (hs_itemFrameItemPrefix + alignof(::ItemInstance) - 1) / alignof(::ItemInstance) * alignof(::ItemInstance);
+    hs_alignUp(hs_itemFrameCompassOffset + sizeof(::CompassSpriteCalculator) * 2 + sizeof(bool),
+               alignof(::ItemInstance));
 
 #ifdef _WIN32
 static_assert(sizeof(::BlockActor) == 56, "BlockActor layout changed");
 static_assert(sizeof(::VanillaBlockActor) == 248, "VanillaBlockActor layout changed");
-static_assert(hs_itemFrameItemOffset == 328, "ItemFrameBlockActor item offset changed");
+static_assert(hs_itemFrameCompassOffset == 264, "ItemFrameBlockActor compass offset changed");
+static_assert(hs_itemFrameItemOffset == 336, "ItemFrameBlockActor item offset changed");
 #endif
 
 int hs_entityFail(int status, std::string const& message)
