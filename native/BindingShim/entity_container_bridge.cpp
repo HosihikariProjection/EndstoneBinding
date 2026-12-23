@@ -75,6 +75,7 @@
 #include "bedrock/world/item/item_instance.h"
 #include "bedrock/world/item/equipment_slot.h"
 #include "bedrock/world/item/item_stack.h"
+#include "bedrock/world/container.h"
 #include "bedrock/world/level/block/actor/block_actor.h"
 #include "bedrock/world/level/block/actor/vanilla_block_actor.h"
 #include "bedrock/world/level/block_source.h"
@@ -86,6 +87,7 @@
 #include "endstone/actor/item.h"
 #include "endstone/actor/mob.h"
 #include "endstone/detail.h"
+#include "endstone/inventory/item_type.h"
 #include "endstone/level/dimension.h"
 #include "endstone/level/level.h"
 #include "endstone/player.h"
@@ -106,6 +108,7 @@ static_assert(sizeof(endstone::Item) == 8, "endstone::Item layout changed");
 static_assert(sizeof(endstone::Player) == 16, "endstone::Player layout changed");
 static_assert(sizeof(::WeakEntityRef) == 24, "WeakEntityRef layout changed");
 static_assert(sizeof(::ItemStackBase) == 128, "ItemStackBase layout changed");
+static_assert(sizeof(::ItemStack) == 152, "ItemStack layout changed");
 static_assert(sizeof(::ItemInstance) == 128, "ItemInstance layout changed");
 static_assert(sizeof(::ClockSpriteCalculator) == 12, "ClockSpriteCalculator layout changed");
 static_assert(sizeof(::CompassSpriteCalculator) == 32, "CompassSpriteCalculator layout changed");
@@ -162,6 +165,551 @@ std::string hs_itemTypeName(::ItemStackBase const& stack)
         return raw;
     }
     return item->namespace_ + ":" + raw;
+}
+
+struct alignas(8) HsItemStackData
+{
+    unsigned char bytes[sizeof(::ItemStack)];
+};
+static_assert(alignof(::ItemStack) <= alignof(HsItemStackData), "ItemStack alignment changed");
+
+bool hs_isPlain(::ItemStackBase const& stack)
+{
+    return stack.aux_value_ == 0 && stack.user_data_ == nullptr && stack.charged_item_ == nullptr &&
+           stack.can_place_on_.empty() && stack.can_destroy_.empty();
+}
+
+int hs_slotCount(::Container& container, int slot)
+{
+    auto const& stack = static_cast<::ItemStackBase const&>(container.getItem(slot));
+    return hs_stackPresent(stack) ? static_cast<int>(stack.count_) : 0;
+}
+
+bool hs_buildStack(HsItemStackData& out, void* vtable, std::string_view name, int count, std::string const& canonical)
+{
+    out = HsItemStackData{};
+    std::memcpy(out.bytes, &vtable, sizeof(vtable));
+    auto* base = reinterpret_cast<::ItemStackBase*>(out.bytes);
+    base->valid_deprecated_ = true;
+    base->show_pick_up_ = true;
+    auto* stack = reinterpret_cast<::ItemStack*>(out.bytes);
+    stack->reinit(name, count, 0);
+    return hs_stackPresent(*base) && hs_itemTypeName(*base) == canonical;
+}
+
+bool hs_makeEmptyStack(HsItemStackData& out, void* vtable)
+{
+    out = HsItemStackData{};
+    std::memcpy(out.bytes, &vtable, sizeof(vtable));
+    auto* base = reinterpret_cast<::ItemStackBase*>(out.bytes);
+    base->valid_deprecated_ = true;
+    base->show_pick_up_ = true;
+    return true;
+}
+
+struct HsItemTarget
+{
+    std::string canonical;
+    int         max_stack = 64;
+};
+
+int hs_resolveItem(std::string_view item_view, ::Container const* container, HsItemTarget& target)
+{
+    if (item_view.empty())
+    {
+        return hs_entityFail(hs_entity_container_unknown_item, "item type is empty");
+    }
+    std::string                                   requested(item_view);
+    endstone::Identifier<endstone::ItemType> const id{std::string_view(requested)};
+    endstone::ItemType const*                     item_type = endstone::ItemType::get(id);
+    if (item_type == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_unknown_item,
+                             std::format("item type '{}' was not found", item_view));
+    }
+    endstone::Identifier<endstone::ItemType> const registered = item_type->getId();
+    std::string const canonical = std::format("{}:{}", registered.getNamespace(), registered.getKey());
+    if (canonical == "minecraft:air")
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "item type must not be 'minecraft:air'");
+    }
+    int max_stack = item_type->getMaxStackSize();
+    if (container != nullptr)
+    {
+        int const container_max = container->getMaxStackSize();
+        if (container_max > 0 && container_max < max_stack)
+        {
+            max_stack = container_max;
+        }
+    }
+    if (max_stack <= 0)
+    {
+        max_stack = 64;
+    }
+    if (max_stack > 255)
+    {
+        max_stack = 255;
+    }
+    target.canonical = canonical;
+    target.max_stack = max_stack;
+    return hs_entity_container_ok;
+}
+
+int hs_resolveEquipment(void const* actor_pointer, ::ActorEquipmentComponent*& out)
+{
+    auto const*       actor         = static_cast<endstone::Actor const*>(actor_pointer);
+    bool const        is_player     = actor->asPlayer() != nullptr;
+    std::size_t const handle_offset = is_player ? hs_playerHandleOffset : hs_actorHandleOffset;
+    auto const*       bytes         = static_cast<unsigned char const*>(actor_pointer);
+    auto const*       handle        = reinterpret_cast<::WeakEntityRef const*>(bytes + handle_offset);
+    auto const&       weak          = handle->weak_entity;
+    auto              registry      = weak.registry_.unwrap();
+    if (!registry)
+    {
+        return hs_entityFail(hs_entity_container_not_found, "the actor entity handle is no longer valid");
+    }
+    ::EntityContext context(registry.value(), weak.entity_);
+    auto*           equipment = context.tryGetComponent<::ActorEquipmentComponent>();
+    if (equipment == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found, "the actor has no equipment component");
+    }
+    out = equipment;
+    return hs_entity_container_ok;
+}
+
+endstone::Actor* hs_findArmorStand(endstone::Dimension& dimension,
+                                   std::int32_t         x,
+                                   std::int32_t         y,
+                                   std::int32_t         z)
+{
+    for (auto* candidate : dimension.getActors())
+    {
+        if (candidate == nullptr || candidate->getType() != "minecraft:armor_stand")
+        {
+            continue;
+        }
+        auto const location = candidate->getLocation();
+        if (location.getBlockX() == x && location.getBlockY() == y && location.getBlockZ() == z)
+        {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+bool hs_selectEquipmentContainer(::ActorEquipmentComponent& equipment,
+                                 std::int32_t               slot,
+                                 ::SimpleContainer*&        container,
+                                 int&                       index)
+{
+    switch (slot)
+    {
+        case 0:
+            container = equipment.armor.get();
+            index     = static_cast<int>(::ArmorSlot::Feet);
+            return true;
+        case 1:
+            container = equipment.armor.get();
+            index     = static_cast<int>(::ArmorSlot::Legs);
+            return true;
+        case 2:
+            container = equipment.armor.get();
+            index     = static_cast<int>(::ArmorSlot::Torso);
+            return true;
+        case 3:
+            container = equipment.armor.get();
+            index     = static_cast<int>(::ArmorSlot::Head);
+            return true;
+        case 4:
+            container = equipment.hand.get();
+            index     = static_cast<int>(::HandSlot::Mainhand);
+            return true;
+        case 5:
+            container = equipment.hand.get();
+            index     = static_cast<int>(::HandSlot::Offhand);
+            return true;
+        default:
+            return false;
+    }
+}
+
+int hs_addSlot(::Container& container, int index, HsItemTarget const& item, std::int32_t amount, std::int32_t* changed)
+{
+    void* const       vtable = *reinterpret_cast<void* const*>(&container.getItem(0));
+    auto const&       stack  = static_cast<::ItemStackBase const&>(container.getItem(index));
+    std::int32_t      added  = 0;
+
+    if (hs_stackPresent(stack))
+    {
+        if (!hs_isPlain(stack) || hs_itemTypeName(stack) != item.canonical)
+        {
+            *changed = 0;
+            return hs_entity_container_ok;
+        }
+        int const before = static_cast<int>(stack.count_);
+        if (before >= item.max_stack)
+        {
+            *changed = 0;
+            return hs_entity_container_ok;
+        }
+        int const take = std::min(amount, item.max_stack - before);
+        if (take <= 0)
+        {
+            *changed = 0;
+            return hs_entity_container_ok;
+        }
+        HsItemStackData built{};
+        if (!hs_buildStack(built, vtable, item.canonical, before + take, item.canonical))
+        {
+            return hs_entityFail(hs_entity_container_internal_error,
+                                 std::format("could not construct '{}' x{}", item.canonical, before + take));
+        }
+        container.setItemWithForceBalance(index, *reinterpret_cast<::ItemStack*>(built.bytes), true);
+        int delta = hs_slotCount(container, index) - before;
+        if (delta > take)
+        {
+            delta = take;
+        }
+        if (delta > 0)
+        {
+            container.setContainerChanged(index);
+            added = delta;
+        }
+    }
+    else
+    {
+        int const take = std::min(amount, item.max_stack);
+        if (take <= 0)
+        {
+            *changed = 0;
+            return hs_entity_container_ok;
+        }
+        HsItemStackData built{};
+        if (!hs_buildStack(built, vtable, item.canonical, take, item.canonical))
+        {
+            return hs_entityFail(hs_entity_container_internal_error,
+                                 std::format("could not construct '{}' x{}", item.canonical, take));
+        }
+        container.setItemWithForceBalance(index, *reinterpret_cast<::ItemStack*>(built.bytes), true);
+        auto const& after_stack = static_cast<::ItemStackBase const&>(container.getItem(index));
+        int         delta       = hs_stackPresent(after_stack) && hs_itemTypeName(after_stack) == item.canonical
+                                      ? static_cast<int>(after_stack.count_)
+                                      : 0;
+        if (delta > take)
+        {
+            delta = take;
+        }
+        if (delta > 0)
+        {
+            container.setContainerChanged(index);
+            added = delta;
+        }
+    }
+
+    *changed = added;
+    return hs_entity_container_ok;
+}
+
+int hs_removeSlot(::Container&         container,
+                  int                  index,
+                  HsItemTarget const&  item,
+                  std::int32_t         amount,
+                  std::int32_t*        changed)
+{
+    void* const  vtable = *reinterpret_cast<void* const*>(&container.getItem(0));
+    auto const&  stack  = static_cast<::ItemStackBase const&>(container.getItem(index));
+    if (!hs_stackPresent(stack) || hs_itemTypeName(stack) != item.canonical)
+    {
+        *changed = 0;
+        return hs_entity_container_ok;
+    }
+    int const before = static_cast<int>(stack.count_);
+    int const take   = std::min(amount, before);
+    if (take <= 0)
+    {
+        *changed = 0;
+        return hs_entity_container_ok;
+    }
+    container.removeItem(index, take);
+    int delta = before - hs_slotCount(container, index);
+    if (delta <= 0)
+    {
+        HsItemStackData built{};
+        bool const      built_ok = take >= before
+                                       ? hs_makeEmptyStack(built, vtable)
+                                       : hs_buildStack(built, vtable, item.canonical, before - take, item.canonical);
+        if (built_ok)
+        {
+            container.setItemWithForceBalance(index, *reinterpret_cast<::ItemStack*>(built.bytes), true);
+            delta = before - hs_slotCount(container, index);
+        }
+    }
+    if (delta > 0)
+    {
+        container.setContainerChanged(index);
+        *changed = delta;
+    }
+    return hs_entity_container_ok;
+}
+
+int hs_armorStandMutate(bool                add,
+                        endstone::Dimension& dimension,
+                        std::int32_t        x,
+                        std::int32_t        y,
+                        std::int32_t        z,
+                        std::int32_t        slot,
+                        std::string_view    item_view,
+                        std::int32_t        amount,
+                        std::int32_t*       changed)
+{
+    endstone::Actor* actor = hs_findArmorStand(dimension, x, y, z);
+    if (actor == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("no armor stand at {}, {}, {}", x, y, z));
+    }
+    ::ActorEquipmentComponent* equipment = nullptr;
+    int const status = hs_resolveEquipment(actor, equipment);
+    if (status != hs_entity_container_ok)
+    {
+        return status;
+    }
+    ::SimpleContainer* container = nullptr;
+    int                index     = -1;
+    if (!hs_selectEquipmentContainer(*equipment, slot, container, index))
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "armor stand slot must be in 0..5");
+    }
+    if (container == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found, "the armor stand has no equipment container");
+    }
+    int const size = container->getContainerSize();
+    if (index < 0 || index >= size)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("the armor stand equipment slot {} is out of range", index));
+    }
+    HsItemTarget item{};
+    int const    item_status = hs_resolveItem(item_view, container, item);
+    if (item_status != hs_entity_container_ok)
+    {
+        return item_status;
+    }
+    if (amount == 0)
+    {
+        return hs_entity_container_ok;
+    }
+    return add ? hs_addSlot(*container, index, item, amount, changed)
+               : hs_removeSlot(*container, index, item, amount, changed);
+}
+
+void hs_notifyItemFrame(::BlockActor const* actor, ::BlockSource& source)
+{
+    auto* vanilla         = const_cast<::VanillaBlockActor*>(static_cast<::VanillaBlockActor const*>(actor));
+    auto* main_component  = static_cast<::IVanillaMainBlockActorComponent*>(vanilla);
+    main_component->setChanged();
+    main_component->onChanged(source);
+    source.fireBlockEntityChanged(*const_cast<::BlockActor*>(actor));
+}
+
+int hs_itemFrameMutate(bool                add,
+                       endstone::Dimension& dimension,
+                       std::int32_t        x,
+                       std::int32_t        y,
+                       std::int32_t        z,
+                       bool                glow,
+                       std::string_view    item_view,
+                       std::int32_t        amount,
+                       std::int32_t*       changed)
+{
+    auto block = dimension.getBlockAt(x, y, z);
+    if (!block)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} is not available", x, y, z));
+    }
+    auto const*    core_block = static_cast<endstone::core::EndstoneBlock const*>(block.get());
+    ::BlockSource& source     = core_block->block_source_.get();
+    ::BlockPos const pos      = core_block->block_pos_;
+    if (pos.x != x || pos.y != y || pos.z != z)
+    {
+        return hs_entityFail(hs_entity_container_internal_error,
+                             std::format("block at {}, {}, {} resolved to {}, {}, {}", x, y, z, pos.x, pos.y, pos.z));
+    }
+    ::BlockActor const* actor = source.getBlockEntity(pos);
+    if (actor == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} has no block entity", x, y, z));
+    }
+    ::BlockActorType const expected = glow ? ::BlockActorType::GlowItemFrame : ::BlockActorType::ItemFrame;
+    if (actor->getType() != expected)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} is not a {} item frame", x, y, z,
+                                         glow ? "glow" : "normal"));
+    }
+    HsItemTarget item{};
+    int const    item_status = hs_resolveItem(item_view, nullptr, item);
+    if (item_status != hs_entity_container_ok)
+    {
+        return item_status;
+    }
+    if (amount == 0)
+    {
+        return hs_entity_container_ok;
+    }
+
+    auto* bytes     = reinterpret_cast<unsigned char*>(const_cast<::BlockActor*>(actor));
+    auto* frameItem = reinterpret_cast<::ItemStackBase*>(bytes + hs_itemFrameItemOffset);
+    bool  modified  = false;
+    if (add)
+    {
+        if (!hs_stackPresent(*frameItem))
+        {
+            frameItem->reinit(std::string_view(item.canonical), 1, 0);
+            if (!hs_stackPresent(*frameItem) || hs_itemTypeName(*frameItem) != item.canonical)
+            {
+                return hs_entityFail(hs_entity_container_internal_error, "item frame item reinit failed");
+            }
+            modified = true;
+        }
+    }
+    else
+    {
+        if (hs_stackPresent(*frameItem) && hs_itemTypeName(*frameItem) == item.canonical)
+        {
+            frameItem->setNull(std::nullopt);
+            if (hs_stackPresent(*frameItem))
+            {
+                return hs_entityFail(hs_entity_container_internal_error, "item frame item clear failed");
+            }
+            modified = true;
+        }
+    }
+    if (modified)
+    {
+        hs_notifyItemFrame(actor, source);
+        *changed = 1;
+    }
+    return hs_entity_container_ok;
+}
+
+enum class HsEntityContainerKind
+{
+    ArmorStand,
+    ItemFrame,
+    GlowItemFrame,
+};
+
+int hs_entityContainerMutate(bool                add,
+                             char const*         world,
+                             std::size_t         world_len,
+                             std::int32_t        x,
+                             std::int32_t        y,
+                             std::int32_t        z,
+                             char const*         container_type,
+                             std::size_t         container_type_len,
+                             std::int32_t        slot,
+                             char const*         item_type,
+                             std::size_t         item_type_len,
+                             std::int32_t        amount,
+                             std::int32_t*       out_changed) noexcept
+{
+    if (out_changed == nullptr)
+    {
+        hs_entityFail(hs_entity_container_invalid_argument, "changed output must not be null");
+        return hs_entity_container_invalid_argument;
+    }
+    *out_changed = 0;
+    try
+    {
+        clearLastError();
+        if ((world == nullptr && world_len != 0) || (container_type == nullptr && container_type_len != 0) ||
+            (item_type == nullptr && item_type_len != 0))
+        {
+            return hs_entityFail(hs_entity_container_invalid_argument, "string pointer is null");
+        }
+        if (amount < 0)
+        {
+            return hs_entityFail(hs_entity_container_invalid_argument,
+                                 std::format("amount must not be negative (got {})", amount));
+        }
+        std::string_view const world_view(world != nullptr ? world : "", world_len);
+        std::string_view const container_view(container_type != nullptr ? container_type : "", container_type_len);
+        std::string_view const item_view(item_type != nullptr ? item_type : "", item_type_len);
+
+        HsEntityContainerKind kind{};
+        if (container_view == "minecraft:armor_stand")
+        {
+            kind = HsEntityContainerKind::ArmorStand;
+        }
+        else if (container_view == "minecraft:item_frame")
+        {
+            kind = HsEntityContainerKind::ItemFrame;
+        }
+        else if (container_view == "minecraft:glow_item_frame")
+        {
+            kind = HsEntityContainerKind::GlowItemFrame;
+        }
+        else
+        {
+            return hs_entityFail(hs_entity_container_invalid_argument,
+                                 std::format("container type '{}' is not an entity container", container_view));
+        }
+        if (kind == HsEntityContainerKind::ArmorStand)
+        {
+            if (slot < 0 || slot > 5)
+            {
+                return hs_entityFail(hs_entity_container_invalid_argument, "armor stand slot must be in 0..5");
+            }
+        }
+        else if (slot != 0)
+        {
+            return hs_entityFail(hs_entity_container_invalid_argument, "item frame slot must be 0");
+        }
+        if (world_view.empty())
+        {
+            return hs_entityFail(hs_entity_container_unknown_world, "world name is empty");
+        }
+        auto const& server = endstone::detail::getServer();
+        if (!server.isPrimaryThread())
+        {
+            return hs_entityFail(hs_entity_container_wrong_thread,
+                                 "entity container mutation must run on the server thread");
+        }
+        auto* level = server.getLevel();
+        if (level == nullptr)
+        {
+            return hs_entityFail(hs_entity_container_unknown_world, "the server level is not available");
+        }
+        auto* dimension = level->getDimension(std::string(world_view));
+        if (dimension == nullptr)
+        {
+            return hs_entityFail(hs_entity_container_unknown_world,
+                                 std::format("world '{}' was not found", world_view));
+        }
+        if (kind == HsEntityContainerKind::ArmorStand)
+        {
+            return hs_armorStandMutate(add, *dimension, x, y, z, slot, item_view, amount, out_changed);
+        }
+        return hs_itemFrameMutate(add, *dimension, x, y, z, kind == HsEntityContainerKind::GlowItemFrame, item_view,
+                                  amount, out_changed);
+    }
+    catch (std::exception const& error)
+    {
+        *out_changed = 0;
+        return hs_entityFail(hs_entity_container_internal_error,
+                             std::format("entity container mutation failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        *out_changed = 0;
+        return hs_entityFail(hs_entity_container_internal_error,
+                             "entity container mutation failed: unknown exception");
+    }
 }
 
 int hs_writeStack(
@@ -433,6 +981,40 @@ int hosihikari_endstone_actor_equipment_read(const void*   actor,
     {
         return hs_entityFail(hs_entity_container_internal_error, "actor equipment read failed: unknown exception");
     }
+}
+
+int hosihikari_endstone_entity_container_add(const char*   world,
+                                             std::size_t   world_len,
+                                             std::int32_t  x,
+                                             std::int32_t  y,
+                                             std::int32_t  z,
+                                             const char*   container_type,
+                                             std::size_t   container_type_len,
+                                             std::int32_t  slot,
+                                             const char*   item_type,
+                                             std::size_t   item_type_len,
+                                             std::int32_t  amount,
+                                             std::int32_t* out_changed) noexcept
+{
+    return hs_entityContainerMutate(true, world, world_len, x, y, z, container_type, container_type_len, slot,
+                                    item_type, item_type_len, amount, out_changed);
+}
+
+int hosihikari_endstone_entity_container_remove(const char*   world,
+                                                std::size_t   world_len,
+                                                std::int32_t  x,
+                                                std::int32_t  y,
+                                                std::int32_t  z,
+                                                const char*   container_type,
+                                                std::size_t   container_type_len,
+                                                std::int32_t  slot,
+                                                const char*   item_type,
+                                                std::size_t   item_type_len,
+                                                std::int32_t  amount,
+                                                std::int32_t* out_changed) noexcept
+{
+    return hs_entityContainerMutate(false, world, world_len, x, y, z, container_type, container_type_len, slot,
+                                    item_type, item_type_len, amount, out_changed);
 }
 
 const char* hosihikari_endstone_entity_container_last_error() noexcept
