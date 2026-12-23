@@ -1436,18 +1436,29 @@ public:
                                                         std::int32_t, char*, std::size_t, std::size_t*, std::int32_t*);
                         using EquipmentReadFn =
                             int (*)(const void*, std::int32_t, char*, std::size_t, std::size_t*, std::int32_t*);
+                        using EntityContainerWriteFn =
+                            int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t, const char*,
+                                    std::size_t, std::int32_t, const char*, std::size_t, std::int32_t, std::int32_t*);
                         using EntityErrorFn = const char* (*)();
                         auto itemFrameRead  = reinterpret_cast<ItemFrameReadFn>(
                             GetProcAddress(shim, "hosihikari_endstone_item_frame_read"));
                         auto equipmentRead = reinterpret_cast<EquipmentReadFn>(
                             GetProcAddress(shim, "hosihikari_endstone_actor_equipment_read"));
+                        auto containerAdd = reinterpret_cast<EntityContainerWriteFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_entity_container_add"));
+                        auto containerRemove = reinterpret_cast<EntityContainerWriteFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_entity_container_remove"));
                         auto entityError = reinterpret_cast<EntityErrorFn>(
                             GetProcAddress(shim, "hosihikari_endstone_entity_container_last_error"));
-                        bool entityApiOk = itemFrameRead && equipmentRead && entityError && overworld != nullptr;
+                        bool entityApiOk = itemFrameRead && equipmentRead && containerAdd && containerRemove &&
+                                           entityError && overworld != nullptr;
                         out << "entity_container.exports=" << (entityApiOk ? "ok" : "FAIL") << "\n";
                         out.flush();
-                        bool frameOk = false;
-                        bool equipOk = false;
+                        bool frameOk      = false;
+                        bool equipOk      = false;
+                        bool frameWriteOk = false;
+                        bool armorWriteOk = false;
+                        bool writeOk      = false;
                         if (entityApiOk)
                         {
                             const char* world = "Overworld";
@@ -1537,6 +1548,122 @@ public:
                                 << " fillType=" << filledBuf << "\n";
                             out.flush();
 
+                            {
+                                const char* frameContainer = "minecraft:item_frame";
+                                const char* glowContainer  = "minecraft:glow_item_frame";
+                                const char* dirt           = "minecraft:dirt";
+                                const char* stone          = "minecraft:stone";
+                                auto        freshFrame     = [&](const char* type) {
+                                    if (auto block = overworld->getBlockAt(bx, by, bz))
+                                    {
+                                        block->setType(type);
+                                    }
+                                };
+                                auto readFrameNow = [&](std::string& typeOut, int& amountOut) -> int {
+                                    char         buf[64]{};
+                                    std::size_t  len = 0;
+                                    std::int32_t amt = 0;
+                                    int const    st  = itemFrameRead(world, std::strlen(world), bx, by, bz, buf,
+                                                                             sizeof(buf), &len, &amt);
+                                    if (st == 0)
+                                    {
+                                        typeOut   = buf;
+                                        amountOut = amt;
+                                    }
+                                    return st;
+                                };
+                                auto callFrame = [&](bool add, const char* worldName, int x, int y, int z,
+                                                     const char* ctype, int slot, const char* item, int amount,
+                                                     int* changed) {
+                                    return (add ? containerAdd : containerRemove)(worldName, std::strlen(worldName), x,
+                                                                                  y, z, ctype, std::strlen(ctype), slot,
+                                                                                  item, std::strlen(item), amount,
+                                                                                  changed);
+                                };
+                                bool        frameWrites = true;
+                                std::string type;
+                                int         amount  = 0;
+                                int         changed = -1;
+                                int         status  = 0;
+                                freshFrame("minecraft:frame");
+                                status      = callFrame(true, world, bx, by, bz, frameContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 1;
+                                status      = readFrameNow(type, amount);
+                                frameWrites = frameWrites && status == 0 && type == dirt && amount == 1;
+                                changed     = -1;
+                                status      = callFrame(true, world, bx, by, bz, frameContainer, 0, dirt, 5, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 0;
+                                changed     = -1;
+                                status = callFrame(false, world, bx, by, bz, frameContainer, 0, stone, 1, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 0;
+                                changed     = -1;
+                                status      = callFrame(false, world, bx, by, bz, frameContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 1;
+                                status      = readFrameNow(type, amount);
+                                frameWrites = frameWrites && status == 0 && type.empty() && amount == 0;
+                                changed     = -1;
+                                status      = callFrame(false, world, bx, by, bz, frameContainer, 0, dirt, 0, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 0;
+
+                                freshFrame("minecraft:glow_frame");
+                                changed     = -1;
+                                status      = callFrame(true, world, bx, by, bz, frameContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 3 && changed == 0;
+                                changed     = -1;
+                                status      = callFrame(true, world, bx, by, bz, glowContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 1;
+                                status      = readFrameNow(type, amount);
+                                frameWrites = frameWrites && status == 0 && type == dirt && amount == 1;
+                                changed     = -1;
+                                status      = callFrame(false, world, bx, by, bz, glowContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 0 && changed == 1;
+                                status      = readFrameNow(type, amount);
+                                frameWrites = frameWrites && status == 0 && type.empty() && amount == 0;
+
+                                freshFrame("minecraft:frame");
+                                changed = -1;
+                                status  = callFrame(true, world, bx, by, bz, "minecraft:chest", 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 1 && changed == 0;
+                                changed     = -1;
+                                status      = callFrame(true, world, bx, by, bz, frameContainer, 1, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 1 && changed == 0;
+                                changed     = -1;
+                                status =
+                                    callFrame(true, world, bx, by, bz, frameContainer, 0, "minecraft:air", 1, &changed);
+                                frameWrites = frameWrites && status == 1 && changed == 0;
+                                changed     = -1;
+                                status = callFrame(true, world, bx, by, bz, frameContainer, 0, "minecraft:not_an_item",
+                                                           1, &changed);
+                                frameWrites = frameWrites && status == 4 && changed == 0;
+                                changed     = -1;
+                                status      = callFrame(true, world, bx, by, bz, frameContainer, 0, dirt, -1, &changed);
+                                frameWrites = frameWrites && status == 1 && changed == 0;
+                                changed     = -1;
+                                status = callFrame(true, "NotAWorld", bx, by, bz, frameContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 2 && changed == 0;
+                                changed     = -1;
+                                status = callFrame(true, world, bx, by + 1, bz, frameContainer, 0, dirt, 1, &changed);
+                                frameWrites = frameWrites && status == 3 && changed == 0;
+                                status =
+                                    containerAdd(world, std::strlen(world), bx, by, bz, frameContainer,
+                                                         std::strlen(frameContainer), 0, dirt, std::strlen(dirt), 1, nullptr);
+                                frameWrites               = frameWrites && status == 1;
+                                int         threadStatus  = -1;
+                                int         threadChanged = -1;
+                                std::thread frameWriteWorker([&] {
+                                    threadStatus =
+                                        callFrame(true, world, bx, by, bz, frameContainer, 0, dirt, 1, &threadChanged);
+                                });
+                                frameWriteWorker.join();
+                                frameWrites = frameWrites && threadStatus == 5 && threadChanged == 0;
+                                freshFrame("minecraft:air");
+
+                                frameWriteOk = frameWrites;
+                                out << "entity_container.frame_write=" << (frameWriteOk ? "ok" : "FAIL")
+                                    << " status=" << status << " changed=" << changed << "\n";
+                                out.flush();
+                            }
+
                             auto* armorStand =
                                 overworld->spawnActor(endstone::Location(*overworld, bx + 1.5f, by + 1.0f, bz + 1.5f),
                                                               "minecraft:armor_stand");
@@ -1566,6 +1693,132 @@ public:
                                 });
                                 equipWorker.join();
                                 emptyArgsOk = nullSt == 1 && negSt == 1 && highSt == 1 && equipThread == 5;
+
+                                {
+                                    auto const  location       = armorStand->getLocation();
+                                    int const   ax             = location.getBlockX();
+                                    int const   ay             = location.getBlockY();
+                                    int const   az             = location.getBlockZ();
+                                    const char* armorContainer = "minecraft:armor_stand";
+                                    const char* dirt           = "minecraft:dirt";
+                                    const char* stone          = "minecraft:stone";
+                                    auto callArmor = [&](bool add, const char* worldName, int x, int y, int z, int slot,
+                                                         const char* item, int amount, int* changed) {
+                                        return (add ? containerAdd
+                                                            : containerRemove)(worldName, std::strlen(worldName), x, y, z,
+                                                                       armorContainer, std::strlen(armorContainer),
+                                                                       slot, item, std::strlen(item), amount, changed);
+                                    };
+                                    auto readArmor = [&](int slot, std::string& typeOut, int& amountOut) -> int {
+                                        std::size_t  len   = 0;
+                                        std::int32_t amt   = 0;
+                                        int const    query = equipmentRead(armorStand, slot, nullptr, 0, &len, &amt);
+                                        if (query != 0)
+                                        {
+                                            return query;
+                                        }
+                                        if (len <= 1)
+                                        {
+                                            typeOut.clear();
+                                            amountOut = amt;
+                                            return 0;
+                                        }
+                                        std::vector<char> buffer(len);
+                                        std::size_t       written = 0;
+                                        std::int32_t      readAmt = 0;
+                                        int const read = equipmentRead(armorStand, slot, buffer.data(), buffer.size(),
+                                                                               &written, &readAmt);
+                                        if (read == 0)
+                                        {
+                                            typeOut   = buffer.data();
+                                            amountOut = readAmt;
+                                        }
+                                        return read;
+                                    };
+                                    bool        armorWrites = true;
+                                    std::string type;
+                                    int         amount  = 0;
+                                    int         changed = -1;
+                                    int         status  = 0;
+                                    status              = callArmor(true, world, ax, ay, az, 0, dirt, 40, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 40;
+                                    status              = readArmor(0, type, amount);
+                                    armorWrites         = armorWrites && status == 0 && type == dirt && amount == 40;
+                                    changed             = -1;
+                                    status              = callArmor(true, world, ax, ay, az, 0, dirt, 30, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 24;
+                                    status              = readArmor(0, type, amount);
+                                    armorWrites         = armorWrites && status == 0 && amount == 64;
+                                    changed             = -1;
+                                    status              = callArmor(true, world, ax, ay, az, 0, dirt, 1, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 0;
+                                    changed             = -1;
+                                    status              = callArmor(true, world, ax, ay, az, 0, stone, 5, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 0;
+                                    changed             = -1;
+                                    status              = callArmor(false, world, ax, ay, az, 0, stone, 1, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 0;
+                                    changed             = -1;
+                                    status              = callArmor(false, world, ax, ay, az, 0, dirt, 10, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 10;
+                                    status              = readArmor(0, type, amount);
+                                    armorWrites         = armorWrites && status == 0 && amount == 54;
+                                    changed             = -1;
+                                    status              = callArmor(false, world, ax, ay, az, 0, dirt, 100, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 54;
+                                    status              = readArmor(0, type, amount);
+                                    armorWrites         = armorWrites && status == 0 && type.empty() && amount == 0;
+                                    changed             = -1;
+                                    status              = callArmor(false, world, ax, ay, az, 0, dirt, 1, &changed);
+                                    armorWrites         = armorWrites && status == 0 && changed == 0;
+
+                                    for (int slot = 0; slot < 6; ++slot)
+                                    {
+                                        changed     = -1;
+                                        status      = callArmor(true, world, ax, ay, az, slot, dirt, 1, &changed);
+                                        armorWrites = armorWrites && status == 0 && changed == 1;
+                                        status      = readArmor(slot, type, amount);
+                                        armorWrites = armorWrites && status == 0 && type == dirt && amount == 1;
+                                        changed     = -1;
+                                        status      = callArmor(false, world, ax, ay, az, slot, dirt, 1, &changed);
+                                        armorWrites = armorWrites && status == 0 && changed == 1;
+                                        status      = readArmor(slot, type, amount);
+                                        armorWrites = armorWrites && status == 0 && type.empty() && amount == 0;
+                                    }
+
+                                    changed = -1;
+                                    status =
+                                        callArmor(true, world, ax, ay, az, 0, "minecraft:not_an_item", 1, &changed);
+                                    armorWrites = armorWrites && status == 4 && changed == 0;
+                                    changed     = -1;
+                                    status      = callArmor(true, world, ax, ay, az, 0, "minecraft:air", 1, &changed);
+                                    armorWrites = armorWrites && status == 1 && changed == 0;
+                                    changed     = -1;
+                                    status      = callArmor(true, world, ax + 20, ay, az, 0, dirt, 1, &changed);
+                                    armorWrites = armorWrites && status == 3 && changed == 0;
+                                    changed     = -1;
+                                    status      = callArmor(true, "NotAWorld", ax, ay, az, 0, dirt, 1, &changed);
+                                    armorWrites = armorWrites && status == 2 && changed == 0;
+                                    changed     = -1;
+                                    status      = callArmor(true, world, ax, ay, az, 6, dirt, 1, &changed);
+                                    armorWrites = armorWrites && status == 1 && changed == 0;
+                                    changed     = -1;
+                                    status      = callArmor(true, world, ax, ay, az, 0, dirt, -2, &changed);
+                                    armorWrites = armorWrites && status == 1 && changed == 0;
+                                    int         threadStatus  = -1;
+                                    int         threadChanged = -1;
+                                    std::thread armorWriteWorker([&] {
+                                        threadStatus = callArmor(true, world, ax, ay, az, 0, dirt, 1, &threadChanged);
+                                    });
+                                    armorWriteWorker.join();
+                                    armorWrites = armorWrites && threadStatus == 5 && threadChanged == 0;
+
+                                    armorWriteOk = armorWrites;
+                                    out << "entity_container.armor_write=" << (armorWriteOk ? "ok" : "FAIL")
+                                        << " at=" << ax << "," << ay << "," << az << " status=" << status
+                                        << " changed=" << changed << "\n";
+                                    out.flush();
+                                }
 
                                 struct EquipmentCase
                                 {
@@ -1642,9 +1895,13 @@ public:
                             out << "entity_container.armor=" << (equipOk ? "ok" : "FAIL") << " empty=" << allEmpty
                                 << " args=" << emptyArgsOk << " equipped=" << equippedOk
                                 << " error=" << (entityErrorText != nullptr ? entityErrorText : "") << "\n";
-                            out << "entity_container=" << ((frameOk && equipOk) ? "ok" : "FAIL") << "\n";
+                            writeOk = frameWriteOk && armorWriteOk;
+                            out << "entity_container.write=" << (writeOk ? "ok" : "FAIL")
+                                << " frame=" << (frameWriteOk ? "ok" : "FAIL")
+                                << " armor=" << (armorWriteOk ? "ok" : "FAIL") << "\n";
+                            out << "entity_container=" << ((frameOk && equipOk && writeOk) ? "ok" : "FAIL") << "\n";
                             out.flush();
-                            entityContainerOk = frameOk && equipOk;
+                            entityContainerOk = frameOk && equipOk && writeOk;
                         }
                     }
 

@@ -19,6 +19,7 @@ enum HosihikariEntityContainerStatus : std::int32_t
     hs_entity_container_invalid_argument = 1, // null/out-of-range argument, slot outside 0..5, small buffer
     hs_entity_container_unknown_world    = 2,
     hs_entity_container_not_found        = 3, // block/block entity is not an item frame, or the actor has no equipment
+    hs_entity_container_unknown_item     = 4,
     hs_entity_container_wrong_thread     = 5,
     hs_entity_container_internal_error   = 6,
 };
@@ -51,6 +52,43 @@ HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_actor_equipment_read(const void* 
                                                                     std::size_t   capacity,
                                                                     std::size_t*  length,
                                                                     std::int32_t* out_amount) noexcept;
+
+// Adds or removes items in an armor stand equipment slot or an item frame.
+// container_type is one of the normalized identifiers minecraft:armor_stand,
+// minecraft:item_frame, or minecraft:glow_item_frame. Armor stands use the same
+// slot order as hosihikari_endstone_actor_equipment_read and are matched by the
+// floored block coordinates of the actor's location; item frames match the block
+// actor type and require slot 0. *out_changed receives the inserted/removed count
+// (0 when nothing fit, no matching item existed, or a frame was already occupied)
+// and is zeroed on every failure. Returns a HosihikariEntityContainerStatus value
+// and must run on the server thread; the changed slots are announced through the
+// equipment container or item frame update path without raising player container
+// transaction events.
+HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_entity_container_add(const char*   world,
+                                                                    std::size_t   world_len,
+                                                                    std::int32_t  x,
+                                                                    std::int32_t  y,
+                                                                    std::int32_t  z,
+                                                                    const char*   container_type,
+                                                                    std::size_t   container_type_len,
+                                                                    std::int32_t  slot,
+                                                                    const char*   item_type,
+                                                                    std::size_t   item_type_len,
+                                                                    std::int32_t  amount,
+                                                                    std::int32_t* out_changed) noexcept;
+
+HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_entity_container_remove(const char*   world,
+                                                                       std::size_t   world_len,
+                                                                       std::int32_t  x,
+                                                                       std::int32_t  y,
+                                                                       std::int32_t  z,
+                                                                       const char*   container_type,
+                                                                       std::size_t   container_type_len,
+                                                                       std::int32_t  slot,
+                                                                       const char*   item_type,
+                                                                       std::size_t   item_type_len,
+                                                                       std::int32_t  amount,
+                                                                       std::int32_t* out_changed) noexcept;
 
 HOSIHIKARI_SHIM_EXPORT const char* hosihikari_endstone_entity_container_last_error() noexcept;
 
