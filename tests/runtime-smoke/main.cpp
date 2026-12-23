@@ -1142,6 +1142,7 @@ public:
                     using BlockInvokeErrorFn = const char* (*)();
                     bool blockInventoryOk    = false;
                     bool signBridgeOk        = false;
+                    bool entityContainerOk   = false;
                     auto blockAdd            = reinterpret_cast<BlockInvokeFn>(
                         GetProcAddress(shim, "hosihikari_endstone_block_inventory_add"));
                     auto blockRemove = reinterpret_cast<BlockInvokeFn>(
@@ -1328,6 +1329,203 @@ public:
                             }
                             signBridgeOk = readOk && actorOk;
                         }
+
+                        out << "sec.entity_container\n";
+                        out.flush();
+                        using ItemFrameReadFn = int (*)(const char*, std::size_t, std::int32_t, std::int32_t,
+                                                        std::int32_t, char*, std::size_t, std::size_t*, std::int32_t*);
+                        using EquipmentReadFn =
+                            int (*)(const void*, std::int32_t, char*, std::size_t, std::size_t*, std::int32_t*);
+                        using EntityErrorFn = const char* (*)();
+                        auto itemFrameRead  = reinterpret_cast<ItemFrameReadFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_item_frame_read"));
+                        auto equipmentRead = reinterpret_cast<EquipmentReadFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_actor_equipment_read"));
+                        auto entityError = reinterpret_cast<EntityErrorFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_entity_container_last_error"));
+                        bool entityApiOk = itemFrameRead && equipmentRead && entityError && overworld != nullptr;
+                        out << "entity_container.exports=" << (entityApiOk ? "ok" : "FAIL") << "\n";
+                        out.flush();
+                        bool frameOk = false;
+                        bool equipOk = false;
+                        if (entityApiOk)
+                        {
+                            const char* world = "Overworld";
+                            if (auto frameBlock = overworld->getBlockAt(bx, by, bz))
+                            {
+                                frameBlock->setType("minecraft:frame");
+                            }
+                            std::string  frameType = overworld->getBlockAt(bx, by, bz)->getType();
+                            std::size_t  need      = 0;
+                            std::int32_t frameAmt  = -1;
+                            int const    querySt =
+                                itemFrameRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &need, &frameAmt);
+                            char         frameBuf[64]{};
+                            std::size_t  filled  = 0;
+                            std::int32_t readAmt = -1;
+                            int const    readSt  = itemFrameRead(world, std::strlen(world), bx, by, bz, frameBuf,
+                                                                         sizeof(frameBuf), &filled, &readAmt);
+                            char         small[1]{};
+                            std::size_t  smallLen = 0;
+                            std::int32_t smallAmt = -1;
+                            int const    smallSt =
+                                itemFrameRead(world, std::strlen(world), bx, by, bz, small, 0, &smallLen, &smallAmt);
+                            std::size_t  nonLen = 0;
+                            std::int32_t nonAmt = -1;
+                            int const    nonSt =
+                                itemFrameRead(world, std::strlen(world), bx, by + 1, bz, nullptr, 0, &nonLen, &nonAmt);
+                            std::size_t  worldLen = 0;
+                            std::int32_t worldAmt = -1;
+                            int const    worldSt =
+                                itemFrameRead("NotAWorld", 9, bx, by, bz, nullptr, 0, &worldLen, &worldAmt);
+                            int         frameThread = -1;
+                            std::thread frameWorker([&] {
+                                std::size_t  threadLen = 0;
+                                std::int32_t threadAmt = 0;
+                                frameThread = itemFrameRead(world, std::strlen(world), bx, by, bz, nullptr, 0,
+                                                                    &threadLen, &threadAmt);
+                            });
+                            frameWorker.join();
+                            const bool emptyFrameOk = querySt == 0 && need == 1 && frameAmt == 0 && readSt == 0 &&
+                                                      filled == 1 && readAmt == 0 && frameBuf[0] == '\0' &&
+                                                      smallSt == 1 && smallLen == 1 && smallAmt == 0 && nonSt == 3 &&
+                                                      worldSt == 2 && frameThread == 5;
+
+                            if (auto glowBlock = overworld->getBlockAt(bx, by, bz))
+                            {
+                                glowBlock->setType("minecraft:glow_frame");
+                            }
+                            std::size_t  glowNeed = 0;
+                            std::int32_t glowAmt  = -1;
+                            int const    glowQuerySt =
+                                itemFrameRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &glowNeed, &glowAmt);
+                            char         glowBuf[8]{};
+                            std::size_t  glowFilled  = 0;
+                            std::int32_t glowReadAmt = -1;
+                            int const    glowReadSt  = itemFrameRead(world, std::strlen(world), bx, by, bz, glowBuf,
+                                                                             sizeof(glowBuf), &glowFilled, &glowReadAmt);
+                            bool const glowOk = glowQuerySt == 0 && glowNeed == 1 && glowAmt == 0 && glowReadSt == 0 &&
+                                                glowFilled == 1 && glowReadAmt == 0 && glowBuf[0] == '\0';
+                            if (auto cleanup = overworld->getBlockAt(bx, by, bz))
+                            {
+                                cleanup->setType("minecraft:air");
+                            }
+                            frameOk = frameType == "minecraft:frame" && emptyFrameOk && glowOk;
+                            out << "entity_container.frame=" << (frameOk ? "ok" : "FAIL") << " type=" << frameType
+                                << " query=" << querySt << " need=" << need << " read=" << readSt
+                                << " filled=" << filled << " small=" << smallSt << " non=" << nonSt
+                                << " world=" << worldSt << " thread=" << frameThread << "\n";
+                            out.flush();
+
+                            auto* armorStand =
+                                overworld->spawnActor(endstone::Location(*overworld, bx + 1.5f, by + 1.0f, bz + 1.5f),
+                                                              "minecraft:armor_stand");
+                            bool allEmpty    = false;
+                            bool emptyArgsOk = false;
+                            bool equippedOk  = false;
+                            if (armorStand)
+                            {
+                                allEmpty = true;
+                                for (int slot = 0; slot < 6; ++slot)
+                                {
+                                    std::size_t  len = 0;
+                                    std::int32_t amt = -1;
+                                    int const    st  = equipmentRead(armorStand, slot, nullptr, 0, &len, &amt);
+                                    allEmpty         = allEmpty && st == 0 && len == 1 && amt == 0;
+                                }
+                                std::size_t  argLen      = 0;
+                                std::int32_t argAmt      = 0;
+                                int const    nullSt      = equipmentRead(nullptr, 0, nullptr, 0, &argLen, &argAmt);
+                                int const    negSt       = equipmentRead(armorStand, -1, nullptr, 0, &argLen, &argAmt);
+                                int const    highSt      = equipmentRead(armorStand, 6, nullptr, 0, &argLen, &argAmt);
+                                int          equipThread = -1;
+                                std::thread  equipWorker([&] {
+                                    std::size_t  threadLen = 0;
+                                    std::int32_t threadAmt = 0;
+                                    equipThread = equipmentRead(armorStand, 3, nullptr, 0, &threadLen, &threadAmt);
+                                });
+                                equipWorker.join();
+                                emptyArgsOk = nullSt == 1 && negSt == 1 && highSt == 1 && equipThread == 5;
+
+                                struct EquipmentCase
+                                {
+                                    const char* commandSlot;
+                                    const char* commandItem;
+                                    int         slot;
+                                    const char* expectedType;
+                                };
+                                const EquipmentCase cases[] = {
+                                    {"slot.armor.feet", "minecraft:diamond_boots", 0, "minecraft:diamond_boots"},
+                                    {"slot.armor.legs", "minecraft:diamond_leggings", 1, "minecraft:diamond_leggings"},
+                                    {"slot.armor.chest", "minecraft:diamond_chestplate", 2,
+                                     "minecraft:diamond_chestplate"},
+                                    {"slot.armor.head", "minecraft:diamond_helmet", 3, "minecraft:diamond_helmet"},
+                                    {"slot.weapon.mainhand", "minecraft:diamond_sword", 4, "minecraft:diamond_sword"},
+                                    {"slot.weapon.offhand", "minecraft:shield", 5, "minecraft:shield"},
+                                };
+                                bool dispatched = true;
+                                for (auto const& item : cases)
+                                {
+                                    std::string command = std::string("replaceitem entity @e[type=armor_stand,c=1] ") +
+                                                          item.commandSlot + " 0 " + item.commandItem + " 1 0";
+                                    dispatched =
+                                        server.dispatchCommand(server.getCommandSender(), command) && dispatched;
+                                }
+                                equippedOk      = dispatched;
+                                bool anySmallOk = false;
+                                for (auto const& item : cases)
+                                {
+                                    std::size_t  len = 0;
+                                    std::int32_t amt = 0;
+                                    int const    qSt = equipmentRead(armorStand, item.slot, nullptr, 0, &len, &amt);
+                                    std::size_t const expectedLen = std::strlen(item.expectedType) + 1;
+                                    bool              caseOk      = qSt == 0 && len == expectedLen && amt == 1;
+                                    if (caseOk)
+                                    {
+                                        std::vector<char> typeBuf(len);
+                                        std::size_t       written = 0;
+                                        std::int32_t      readAmt = 0;
+                                        int const         rSt     = equipmentRead(armorStand, item.slot, typeBuf.data(),
+                                                                                          typeBuf.size(), &written, &readAmt);
+                                        std::string const typeText(typeBuf.data());
+                                        caseOk = rSt == 0 && written == expectedLen && readAmt == 1 &&
+                                                 typeText == item.expectedType;
+                                        if (caseOk)
+                                        {
+                                            std::size_t  smallLen = 0;
+                                            std::int32_t smallAmt = 0;
+                                            int const    sSt =
+                                                equipmentRead(armorStand, item.slot, nullptr, 0, &smallLen, &smallAmt);
+                                            caseOk = sSt == 0 && smallLen == expectedLen && smallAmt == 1;
+                                        }
+                                        if (caseOk && !anySmallOk)
+                                        {
+                                            std::size_t       smallLen = 0;
+                                            std::int32_t      smallAmt = 0;
+                                            std::vector<char> tiny(expectedLen - 1);
+                                            int const         sSt = equipmentRead(armorStand, item.slot, tiny.data(),
+                                                                                          tiny.size(), &smallLen, &smallAmt);
+                                            anySmallOk = sSt == 1 && smallLen == expectedLen && smallAmt == 1;
+                                            caseOk     = caseOk && anySmallOk;
+                                        }
+                                    }
+                                    equippedOk = equippedOk && caseOk;
+                                }
+                                armorStand->remove();
+                            }
+                            equipOk               = armorStand != nullptr && allEmpty && emptyArgsOk && equippedOk;
+                            std::size_t  errorLen = 0;
+                            std::int32_t errorAmt = 0;
+                            (void)equipmentRead(nullptr, 0, nullptr, 0, &errorLen, &errorAmt);
+                            const char* entityErrorText = entityError();
+                            equipOk = equipOk && entityErrorText != nullptr && entityErrorText[0] != '\0';
+                            out << "entity_container.armor=" << (equipOk ? "ok" : "FAIL") << " empty=" << allEmpty
+                                << " args=" << emptyArgsOk << " equipped=" << equippedOk
+                                << " error=" << (entityErrorText != nullptr ? entityErrorText : "") << "\n";
+                            out << "entity_container=" << ((frameOk && equipOk) ? "ok" : "FAIL") << "\n";
+                            out.flush();
+                            entityContainerOk = frameOk && equipOk;
+                        }
                     }
 
                     out << "block_inventory=" << (blockInventoryOk ? "ok" : "FAIL") << "\n";
@@ -1459,7 +1657,8 @@ public:
 
                     out << "sec.end\n";
                     out.flush();
-                    out << "result=" << (baseOk && blockInventoryOk && signBridgeOk ? "OK" : "FAIL") << "\n";
+                    out << "result="
+                        << (baseOk && blockInventoryOk && signBridgeOk && entityContainerOk ? "OK" : "FAIL") << "\n";
                     out.flush();
                     out.close();
                     FreeLibrary(shim);

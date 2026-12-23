@@ -1,0 +1,433 @@
+// Entity container bridge for the Endstone surface.
+//
+// Item frames are Bedrock block actors, so the bridge resolves the dimension's
+// BlockSource and reads ItemFrameBlockActor's mItem through the layout derived from
+// the 26.60.14 header supplement. Actor equipment is read through the actor's
+// WeakEntityRef, EntityContext and ActorEquipmentComponent's SimpleContainer
+// interfaces. Both reads run on the server thread and borrow all returned data.
+
+#include <algorithm>
+#include <any>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <charconv>
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <iosfwd>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <ranges>
+#include <regex>
+#include <set>
+#include <shared_mutex>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <tuple>
+#include <type_traits>
+#include <typeindex>
+#include <typeinfo>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "bedrock/platform/brstd/associative_adapter.h"
+
+#define private   public
+#define protected public
+#include "bedrock/entity/components/actor_data_flag_component.h"
+#include "bedrock/entity/components/actor_equipment_component.h"
+#include "bedrock/entity/gamerefs_entity/entity_context.h"
+#include "bedrock/entity/gamerefs_entity/entity_registry.h"
+#include "bedrock/entity/gamerefs_entity/weak_storage_entity.h"
+#include "bedrock/entity/weak_entity_ref.h"
+#include "bedrock/gamerefs/stack_ref_result.h"
+#include "bedrock/gamerefs/weak_ref.h"
+#include "bedrock/world/actor/armor_slot.h"
+#include "bedrock/world/item/clock_sprite_calculator.h"
+#include "bedrock/world/item/compass_sprite_calculator.h"
+#include "bedrock/world/item/item.h"
+#include "bedrock/world/item/item_instance.h"
+#include "bedrock/world/item/equipment_slot.h"
+#include "bedrock/world/item/item_stack.h"
+#include "bedrock/world/level/block/actor/block_actor.h"
+#include "bedrock/world/level/block/actor/vanilla_block_actor.h"
+#include "bedrock/world/level/block_source.h"
+#include "endstone/core/block/block.h"
+#undef protected
+#undef private
+
+#include "endstone/actor/actor.h"
+#include "endstone/actor/item.h"
+#include "endstone/actor/mob.h"
+#include "endstone/detail.h"
+#include "endstone/level/dimension.h"
+#include "endstone/level/level.h"
+#include "endstone/player.h"
+#include "endstone/server.h"
+
+#include "entity_container_bridge.h"
+
+using hosihikari::abi::clearLastError;
+using hosihikari::abi::lastError;
+using hosihikari::abi::setLastError;
+
+namespace
+{
+
+static_assert(sizeof(endstone::Actor) == 8, "endstone::Actor layout changed");
+static_assert(sizeof(endstone::Mob) == 8, "endstone::Mob layout changed");
+static_assert(sizeof(endstone::Item) == 8, "endstone::Item layout changed");
+static_assert(sizeof(endstone::Player) == 16, "endstone::Player layout changed");
+static_assert(sizeof(::WeakEntityRef) == 24, "WeakEntityRef layout changed");
+static_assert(sizeof(::ItemStackBase) == 128, "ItemStackBase layout changed");
+static_assert(sizeof(::ItemInstance) == 128, "ItemInstance layout changed");
+static_assert(sizeof(::ClockSpriteCalculator) == 12, "ClockSpriteCalculator layout changed");
+static_assert(sizeof(::CompassSpriteCalculator) == 32, "CompassSpriteCalculator layout changed");
+
+constexpr std::size_t hs_actorHandleOffset  = sizeof(endstone::Actor) + sizeof(void*);
+constexpr std::size_t hs_playerHandleOffset = sizeof(endstone::Player) + sizeof(void*);
+
+constexpr std::size_t hs_itemFrameItemPrefix = sizeof(::VanillaBlockActor) + sizeof(::ClockSpriteCalculator) +
+                                               sizeof(::CompassSpriteCalculator) * 2 + sizeof(bool);
+constexpr std::size_t hs_itemFrameItemOffset =
+    (hs_itemFrameItemPrefix + alignof(::ItemInstance) - 1) / alignof(::ItemInstance) * alignof(::ItemInstance);
+
+#ifdef _WIN32
+static_assert(sizeof(::BlockActor) == 56, "BlockActor layout changed");
+static_assert(sizeof(::VanillaBlockActor) == 248, "VanillaBlockActor layout changed");
+static_assert(hs_itemFrameItemOffset == 328, "ItemFrameBlockActor item offset changed");
+#endif
+
+int hs_entityFail(int status, std::string const& message)
+{
+    setLastError(message.c_str());
+    return status;
+}
+
+bool hs_stackPresent(::ItemStackBase const& stack)
+{
+    return stack.valid_deprecated_ && stack.count_ > 0 && (stack.item_.get() != nullptr || stack.block_ != nullptr);
+}
+
+std::string hs_itemTypeName(::ItemStackBase const& stack)
+{
+    ::Item const* item = stack.item_.get();
+    if (item == nullptr)
+    {
+        return {};
+    }
+    std::string raw = item->raw_name_id_.str_;
+    if (raw.size() >= 5 && raw.compare(raw.size() - 5, 5, ".tile") == 0)
+    {
+        raw.resize(raw.size() - 5);
+    }
+    if (item->namespace_.empty())
+    {
+        return raw;
+    }
+    return item->namespace_ + ":" + raw;
+}
+
+int hs_writeStack(
+    ::ItemStackBase const& stack, char* out_type, std::size_t capacity, std::size_t* length, std::int32_t* out_amount)
+{
+    bool const        present = hs_stackPresent(stack);
+    std::string const name    = present ? hs_itemTypeName(stack) : std::string{};
+    bool const        hasItem = present && !name.empty();
+    int const         amount  = hasItem ? static_cast<int>(stack.count_) : 0;
+
+    *length     = name.size() + 1;
+    *out_amount = amount;
+    if (out_type == nullptr)
+    {
+        return hs_entity_container_ok;
+    }
+    if (capacity < name.size() + 1)
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "item output buffer is too small");
+    }
+    std::memcpy(out_type, name.c_str(), name.size() + 1);
+    return hs_entity_container_ok;
+}
+
+int hs_writeEmpty(char* out_type, std::size_t capacity, std::size_t* length, std::int32_t* out_amount)
+{
+    *length     = 1;
+    *out_amount = 0;
+    if (out_type == nullptr)
+    {
+        return hs_entity_container_ok;
+    }
+    if (capacity < 1)
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "item output buffer is too small");
+    }
+    out_type[0] = '\0';
+    return hs_entity_container_ok;
+}
+
+bool hs_validateOutputs(char const*   world,
+                        std::size_t   world_len,
+                        char*         out_type,
+                        std::size_t   capacity,
+                        std::size_t*  length,
+                        std::int32_t* out_amount)
+{
+    if (length == nullptr || out_amount == nullptr)
+    {
+        hs_entityFail(hs_entity_container_invalid_argument, "length and amount outputs must not be null");
+        return false;
+    }
+    *length     = 0;
+    *out_amount = 0;
+    if (world == nullptr && world_len != 0)
+    {
+        hs_entityFail(hs_entity_container_invalid_argument, "world pointer is null");
+        return false;
+    }
+    if (out_type == nullptr && capacity != 0)
+    {
+        hs_entityFail(hs_entity_container_invalid_argument, "output pointer is required with capacity");
+        return false;
+    }
+    return true;
+}
+
+int hs_itemFrameRead(char const*   world,
+                     std::size_t   world_len,
+                     std::int32_t  x,
+                     std::int32_t  y,
+                     std::int32_t  z,
+                     char*         out_type,
+                     std::size_t   capacity,
+                     std::size_t*  length,
+                     std::int32_t* out_amount)
+{
+    if (!hs_validateOutputs(world, world_len, out_type, capacity, length, out_amount))
+    {
+        return hs_entity_container_invalid_argument;
+    }
+    std::string_view const world_view(world != nullptr ? world : "", world_len);
+    if (world_view.empty())
+    {
+        return hs_entityFail(hs_entity_container_unknown_world, "world name is empty");
+    }
+    auto const& server = endstone::detail::getServer();
+    if (!server.isPrimaryThread())
+    {
+        return hs_entityFail(hs_entity_container_wrong_thread, "item frame read must run on the server thread");
+    }
+    auto* level = server.getLevel();
+    if (level == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_unknown_world, "the server level is not available");
+    }
+    auto* dimension = level->getDimension(std::string(world_view));
+    if (dimension == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_unknown_world, std::format("world '{}' was not found", world_view));
+    }
+    auto block = dimension->getBlockAt(x, y, z);
+    if (!block)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} in '{}' is not available", x, y, z, world_view));
+    }
+    auto const*      core_block = static_cast<endstone::core::EndstoneBlock const*>(block.get());
+    ::BlockSource&   source     = core_block->block_source_.get();
+    ::BlockPos const pos        = core_block->block_pos_;
+    if (pos.x != x || pos.y != y || pos.z != z)
+    {
+        return hs_entityFail(hs_entity_container_internal_error,
+                             std::format("block at {}, {}, {} in '{}' resolved to {}, {}, {}", x, y, z, world_view,
+                                         pos.x, pos.y, pos.z));
+    }
+    ::BlockActor const* actor = source.getBlockEntity(pos);
+    if (actor == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} in '{}' has no block entity", x, y, z, world_view));
+    }
+    auto const type = actor->getType();
+    if (type != ::BlockActorType::ItemFrame && type != ::BlockActorType::GlowItemFrame)
+    {
+        return hs_entityFail(hs_entity_container_not_found,
+                             std::format("block at {}, {}, {} in '{}' is not an item frame", x, y, z, world_view));
+    }
+    auto const* bytes = reinterpret_cast<unsigned char const*>(actor);
+    auto const* item  = reinterpret_cast<::ItemStackBase const*>(bytes + hs_itemFrameItemOffset);
+    return hs_writeStack(*item, out_type, capacity, length, out_amount);
+}
+
+int hs_actorEquipmentRead(void const*   actor_pointer,
+                          std::int32_t  slot,
+                          char*         out_type,
+                          std::size_t   capacity,
+                          std::size_t*  length,
+                          std::int32_t* out_amount)
+{
+    if (length == nullptr || out_amount == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "length and amount outputs must not be null");
+    }
+    *length     = 0;
+    *out_amount = 0;
+    if (actor_pointer == nullptr || slot < 0 || slot > 5 || (out_type == nullptr && capacity != 0))
+    {
+        return hs_entityFail(hs_entity_container_invalid_argument, "actor, slot 0..5 and outputs must be valid");
+    }
+    auto const& server = endstone::detail::getServer();
+    if (!server.isPrimaryThread())
+    {
+        return hs_entityFail(hs_entity_container_wrong_thread, "actor equipment read must run on the server thread");
+    }
+
+    auto const*       actor         = static_cast<endstone::Actor const*>(actor_pointer);
+    bool const        is_player     = actor->asPlayer() != nullptr;
+    std::size_t const handle_offset = is_player ? hs_playerHandleOffset : hs_actorHandleOffset;
+    auto const*       bytes         = static_cast<unsigned char const*>(actor_pointer);
+    auto const*       handle        = reinterpret_cast<::WeakEntityRef const*>(bytes + handle_offset);
+    auto const&       weak          = handle->weak_entity;
+    auto              registry      = weak.registry_.unwrap();
+    if (!registry)
+    {
+        return hs_entityFail(hs_entity_container_not_found, "the actor entity handle is no longer valid");
+    }
+
+    ::EntityContext context(registry.value(), weak.entity_);
+    auto*           equipment = context.tryGetComponent<::ActorEquipmentComponent>();
+    if (equipment == nullptr)
+    {
+        return hs_entityFail(hs_entity_container_not_found, "the actor has no equipment component");
+    }
+
+    ::SimpleContainer* container = nullptr;
+    int                index     = -1;
+    switch (slot)
+    {
+        case 0:
+            container = equipment->armor.get();
+            index     = static_cast<int>(::ArmorSlot::Feet);
+            break;
+        case 1:
+            container = equipment->armor.get();
+            index     = static_cast<int>(::ArmorSlot::Legs);
+            break;
+        case 2:
+            container = equipment->armor.get();
+            index     = static_cast<int>(::ArmorSlot::Torso);
+            break;
+        case 3:
+            container = equipment->armor.get();
+            index     = static_cast<int>(::ArmorSlot::Head);
+            break;
+        case 4:
+            container = equipment->hand.get();
+            index     = static_cast<int>(::HandSlot::Mainhand);
+            break;
+        case 5:
+            container = equipment->hand.get();
+            index     = static_cast<int>(::HandSlot::Offhand);
+            break;
+        default:
+            break;
+    }
+    if (container == nullptr)
+    {
+        return hs_writeEmpty(out_type, capacity, length, out_amount);
+    }
+    int const size = container->getContainerSize();
+    if (index < 0 || index >= size)
+    {
+        return hs_writeEmpty(out_type, capacity, length, out_amount);
+    }
+    auto const& stack = static_cast<::ItemStackBase const&>(container->getItem(index));
+    return hs_writeStack(stack, out_type, capacity, length, out_amount);
+}
+
+} // namespace
+
+extern "C"
+{
+
+int hosihikari_endstone_item_frame_read(const char*   world,
+                                        std::size_t   world_len,
+                                        std::int32_t  x,
+                                        std::int32_t  y,
+                                        std::int32_t  z,
+                                        char*         out_type,
+                                        std::size_t   capacity,
+                                        std::size_t*  length,
+                                        std::int32_t* out_amount) noexcept
+{
+    try
+    {
+        clearLastError();
+        return hs_itemFrameRead(world, world_len, x, y, z, out_type, capacity, length, out_amount);
+    }
+    catch (std::exception const& error)
+    {
+        return hs_entityFail(hs_entity_container_internal_error,
+                             std::format("item frame read failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        return hs_entityFail(hs_entity_container_internal_error, "item frame read failed: unknown exception");
+    }
+}
+
+int hosihikari_endstone_actor_equipment_read(const void*   actor,
+                                             std::int32_t  slot,
+                                             char*         out_type,
+                                             std::size_t   capacity,
+                                             std::size_t*  length,
+                                             std::int32_t* out_amount) noexcept
+{
+    try
+    {
+        clearLastError();
+        return hs_actorEquipmentRead(actor, slot, out_type, capacity, length, out_amount);
+    }
+    catch (std::exception const& error)
+    {
+        return hs_entityFail(hs_entity_container_internal_error,
+                             std::format("actor equipment read failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        return hs_entityFail(hs_entity_container_internal_error, "actor equipment read failed: unknown exception");
+    }
+}
+
+const char* hosihikari_endstone_entity_container_last_error() noexcept
+{
+    return lastError();
+}
+
+} // extern "C"
