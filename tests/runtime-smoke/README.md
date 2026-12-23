@@ -9,6 +9,7 @@ Loads the committed BindingShim inside a real Endstone server through a small C+
 - An Endstone server folder prepared by `python -m endstone` (the plugin folder is created on first run).
 - The `endstone` Python package installed in the Python environment passed to the script.
 - expected-lite and nlohmann_json headers available under the local xmake package cache.
+- The Endstone core dependency headers from `Binding.Generator/frontend/fetch-endstone-deps.ps1` (the default is `../Binding.Generator/artifacts/endstone-deps`; pass `-EndstoneDepsRoot` if elsewhere).
 - A local clang-cl toolchain.
 
 ## Run

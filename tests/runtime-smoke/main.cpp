@@ -1,18 +1,82 @@
+#include <algorithm>
+#include <any>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <charconv>
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
+#include <iosfwd>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <new>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <ranges>
+#include <regex>
+#include <set>
+#include <shared_mutex>
+#include <span>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <tuple>
+#include <type_traits>
+#include <typeindex>
+#include <typeinfo>
+#include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <windows.h>
 
+#include "bedrock/platform/brstd/associative_adapter.h"
+
+#define private   public
+#define protected public
+#include "bedrock/world/level/block_source.h"
+#include "bedrock/world/item/clock_sprite_calculator.h"
+#include "bedrock/world/item/compass_sprite_calculator.h"
+#include "bedrock/world/item/item_instance.h"
+#include "bedrock/world/item/item_stack.h"
+#include "bedrock/world/level/block/actor/block_actor.h"
+#include "bedrock/world/level/block/actor/vanilla_block_actor.h"
+#include "endstone/core/block/block.h"
+#include "endstone/core/inventory/item_stack.h"
+#undef protected
+#undef private
+
 #include "endstone/endstone.hpp"
 #include "binding_table.h"
+
+HashedString::HashedString(char const* str)
+    : str_hash_(computeHash(str))
+    , str_(str == nullptr ? std::string{} : std::string{str})
+    , last_match_(nullptr)
+{
+}
+
+BaseGameVersion::BaseGameVersion() = default;
 
 #ifndef HS_NAME_INDEX
 #error "HS_NAME_INDEX must be defined by build.ps1"
@@ -423,6 +487,42 @@ std::vector<std::string> splitNulLines(const char* data, std::size_t size, std::
     }
     return lines;
 }
+constexpr std::size_t alignUp(std::size_t value, std::size_t alignment)
+{
+    return (value + alignment - 1) / alignment * alignment;
+}
+
+constexpr std::size_t itemFrameCompassOffset =
+    alignUp(sizeof(::VanillaBlockActor) + sizeof(::ClockSpriteCalculator), alignof(::CompassSpriteCalculator));
+constexpr std::size_t itemFrameItemOffset =
+    alignUp(itemFrameCompassOffset + sizeof(::CompassSpriteCalculator) * 2 + sizeof(bool), alignof(::ItemInstance));
+static_assert(itemFrameItemOffset == 336, "ItemFrameBlockActor item offset changed");
+
+bool setItemFrameItem(endstone::Block* block, const char* item_id)
+{
+    if (block == nullptr)
+    {
+        return false;
+    }
+    auto const*         core   = static_cast<endstone::core::EndstoneBlock const*>(block);
+    ::BlockSource&      source = core->block_source_.get();
+    ::BlockActor const* actor  = source.getBlockEntity(core->block_pos_);
+    if (actor == nullptr)
+    {
+        return false;
+    }
+    auto const type = actor->getType();
+    if (type != ::BlockActorType::ItemFrame && type != ::BlockActorType::GlowItemFrame)
+    {
+        return false;
+    }
+    endstone::ItemStack stack(endstone::ItemTypeId(item_id), 1, 0);
+    auto const*         coreStack = static_cast<endstone::core::EndstoneItemStack const*>(stack.impl_.get());
+    auto*               bytes     = reinterpret_cast<unsigned char*>(const_cast<::BlockActor*>(actor));
+    std::memcpy(bytes + itemFrameItemOffset, static_cast<void const*>(&coreStack->item_), sizeof(::ItemInstance));
+    return true;
+}
+
 } // namespace
 
 class ShimSmokePlugin : public endstone::Plugin
@@ -1391,6 +1491,22 @@ public:
                                                       smallSt == 1 && smallLen == 1 && smallAmt == 0 && nonSt == 3 &&
                                                       worldSt == 2 && frameThread == 5;
 
+                            auto         frameBlock    = overworld->getBlockAt(bx, by, bz);
+                            bool const   filledFixture = setItemFrameItem(frameBlock.get(), "minecraft:dirt");
+                            std::size_t  filledNeed    = 0;
+                            std::int32_t filledAmount  = 0;
+                            int const    filledQuery = itemFrameRead(world, std::strlen(world), bx, by, bz, nullptr, 0,
+                                                                             &filledNeed, &filledAmount);
+                            char         filledBuf[64]{};
+                            std::size_t  filledWritten    = 0;
+                            std::int32_t filledReadAmount = 0;
+                            int const    filledRead    = itemFrameRead(world, std::strlen(world), bx, by, bz, filledBuf,
+                                                                               sizeof(filledBuf), &filledWritten, &filledReadAmount);
+                            bool const   filledFrameOk = filledFixture && filledQuery == 0 && filledRead == 0 &&
+                                                       filledAmount == 1 && filledReadAmount == 1 &&
+                                                       std::string(filledBuf) == "minecraft:dirt" &&
+                                                       filledWritten == std::strlen("minecraft:dirt") + 1;
+
                             if (auto glowBlock = overworld->getBlockAt(bx, by, bz))
                             {
                                 glowBlock->setType("minecraft:glow_frame");
@@ -1410,11 +1526,15 @@ public:
                             {
                                 cleanup->setType("minecraft:air");
                             }
-                            frameOk = frameType == "minecraft:frame" && emptyFrameOk && glowOk;
+                            frameOk = frameType == "minecraft:frame" && emptyFrameOk && glowOk && filledFrameOk;
                             out << "entity_container.frame=" << (frameOk ? "ok" : "FAIL") << " type=" << frameType
                                 << " query=" << querySt << " need=" << need << " read=" << readSt
                                 << " filled=" << filled << " small=" << smallSt << " non=" << nonSt
-                                << " world=" << worldSt << " thread=" << frameThread << "\n";
+                                << " world=" << worldSt << " thread=" << frameThread
+                                << " fill=" << (filledFrameOk ? "ok" : "FAIL") << " fixture=" << filledFixture
+                                << " fillQuery=" << filledQuery << " fillRead=" << filledRead
+                                << " fillNeed=" << filledNeed << " fillAmount=" << filledAmount
+                                << " fillType=" << filledBuf << "\n";
                             out.flush();
 
                             auto* armorStand =
