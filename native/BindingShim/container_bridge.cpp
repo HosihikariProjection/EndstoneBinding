@@ -137,7 +137,7 @@ struct HsContainerManagerModel {
 static_assert(sizeof(HsContainerManagerModel) == 392, "ContainerManagerModel layout changed");
 #endif
 
-static_assert(sizeof(HosihikariContainerEvent) == 112, "HosihikariContainerEvent layout changed");
+static_assert(sizeof(HosihikariContainerEvent) == 120, "HosihikariContainerEvent layout changed");
 static_assert(offsetof(HosihikariContainerEvent, player) == 8, "player offset");
 static_assert(offsetof(HosihikariContainerEvent, player_name) == 16, "player_name offset");
 static_assert(offsetof(HosihikariContainerEvent, player_xuid) == 32, "player_xuid offset");
@@ -149,6 +149,7 @@ static_assert(offsetof(HosihikariContainerEvent, x) == 88, "x offset");
 static_assert(offsetof(HosihikariContainerEvent, has_block) == 100, "has_block offset");
 static_assert(offsetof(HosihikariContainerEvent, amount) == 104, "amount offset");
 static_assert(offsetof(HosihikariContainerEvent, action) == 108, "action offset");
+static_assert(offsetof(HosihikariContainerEvent, slot) == 112, "slot offset");
 
 // ---------------------------------------------------------------------------- callback gate
 
@@ -439,6 +440,11 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
         for (auto const& action : actions) {
             ::ItemStackBase const& from = action.getFromItem();
             ::ItemStackBase const& to   = action.getToItem();
+            std::uint32_t const    rawSlot = action.getSlot();
+            int const              slot =
+                rawSlot <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())
+                    ? static_cast<int>(rawSlot)
+                    : -1;
             bool const             hasFrom = hs_stackPresent(from);
             bool const             hasTo   = hs_stackPresent(to);
 
@@ -460,6 +466,7 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
                 event.x                        = open.hasBlock ? open.x : 0;
                 event.y                        = open.hasBlock ? open.y : 0;
                 event.z                        = open.hasBlock ? open.z : 0;
+                event.slot                     = slot;
                 hs_emit(event, type, amount, actionKind);
             };
 
