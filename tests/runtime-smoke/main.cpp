@@ -487,6 +487,22 @@ std::vector<std::string> splitNulLines(const char* data, std::size_t size, std::
     }
     return lines;
 }
+
+std::string buildSignWritePayload(const std::array<const char*, 4>& front, const std::array<const char*, 4>& back)
+{
+    std::string payload;
+    for (auto const* line : front)
+    {
+        payload += line;
+        payload.push_back('\0');
+    }
+    for (auto const* line : back)
+    {
+        payload += line;
+        payload.push_back('\0');
+    }
+    return payload;
+}
 constexpr std::size_t alignUp(std::size_t value, std::size_t alignment)
 {
     return (value + alignment - 1) / alignment * alignment;
@@ -1343,21 +1359,27 @@ public:
                         out.flush();
                         using SignReadFn   = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
                                                    char*, std::size_t, std::size_t*);
+                        using SignWriteFn  = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                                                    const char*, std::size_t);
                         using SignErrorFn  = const char* (*)();
                         using ActorStateFn = int (*)(const void*, int*);
                         auto signRead =
                             reinterpret_cast<SignReadFn>(GetProcAddress(shim, "hosihikari_endstone_sign_read"));
+                        auto signWrite =
+                            reinterpret_cast<SignWriteFn>(GetProcAddress(shim, "hosihikari_endstone_sign_write"));
                         auto signError =
                             reinterpret_cast<SignErrorFn>(GetProcAddress(shim, "hosihikari_endstone_sign_last_error"));
                         auto actorState =
                             reinterpret_cast<ActorStateFn>(GetProcAddress(shim, "hosihikari_endstone_actor_state"));
                         auto actorStateError = reinterpret_cast<SignErrorFn>(
                             GetProcAddress(shim, "hosihikari_endstone_actor_state_last_error"));
-                        bool signApiOk = signRead && signError && actorState && actorStateError && overworld != nullptr;
+                        bool signApiOk =
+                            signRead && signWrite && signError && actorState && actorStateError && overworld != nullptr;
                         out << "sign.exports=" << (signApiOk ? "ok" : "FAIL") << "\n";
                         out.flush();
-                        bool readOk  = false;
-                        bool actorOk = false;
+                        bool readOk      = false;
+                        bool signWriteOk = false;
+                        bool actorOk     = false;
                         if (signApiOk)
                         {
                             const char* world = "Overworld";
@@ -1397,6 +1419,81 @@ public:
                             out << "sign_read=" << (readOk ? "ok" : "FAIL") << "\n";
                             out.flush();
 
+                            std::string const writePayload =
+                                buildSignWritePayload({"Front A", "", "\xE6\xAD\xA3\xE9\x9D\xA2\xE4\xB8\x89",
+                                                       "Front D"},
+                                                              {"Back 1", "\xE6\x88\xBB\xE3\x82\x8B\xE4\xBA\x8C", "", "Back 4"});
+                            const int   writeSt = signWrite(world, std::strlen(world), bx, by, bz, writePayload.data(),
+                                                                    writePayload.size());
+                            std::size_t wiNeed  = 0;
+                            const int wiQuerySt = signRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &wiNeed);
+                            std::vector<char> wiBuffer(wiNeed ? wiNeed : 1);
+                            std::size_t       wiFilled = 0;
+                            const int  wiReadSt = signRead(world, std::strlen(world), bx, by, bz, wiBuffer.data(),
+                                                                   wiBuffer.size(), &wiFilled);
+                            const auto wiParsed = splitNulLines(wiBuffer.data(), wiFilled, 8);
+                            const std::vector<std::string> expected =
+                                {"Front A", "",       "\xE6\xAD\xA3\xE9\x9D\xA2\xE4\xB8\x89",
+                                 "Front D", "Back 1", "\xE6\x88\xBB\xE3\x82\x8B\xE4\xBA\x8C",
+                                 "",        "Back 4"};
+                            const bool roundTrip =
+                                writeSt == 0 && wiQuerySt == 0 && wiReadSt == 0 && wiParsed == expected;
+
+                            std::string const clearPayload(8, '\0');
+                            const int   clearSt = signWrite(world, std::strlen(world), bx, by, bz, clearPayload.data(),
+                                                                    clearPayload.size());
+                            std::size_t clearNeed = 0;
+                            const int   clearQuerySt =
+                                signRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &clearNeed);
+                            std::vector<char> clearBuffer(clearNeed ? clearNeed : 1);
+                            std::size_t       clearFilled = 0;
+                            const int clearReadSt = signRead(world, std::strlen(world), bx, by, bz, clearBuffer.data(),
+                                                                     clearBuffer.size(), &clearFilled);
+                            bool      clearEmpty  = clearFilled == 8;
+                            for (std::size_t index = 0; index < clearFilled; ++index)
+                            {
+                                clearEmpty = clearEmpty && clearBuffer[index] == '\0';
+                            }
+                            const bool clearOk =
+                                clearSt == 0 && clearQuerySt == 0 && clearReadSt == 0 && clearNeed == 8 && clearEmpty;
+
+                            std::string const shortPayload(writePayload.data(), 7);
+                            const int shortSt = signWrite(world, std::strlen(world), bx, by, bz, shortPayload.data(),
+                                                                  shortPayload.size());
+                            std::string const missingNul = writePayload.substr(0, writePayload.size() - 1);
+                            const int         missingNulSt =
+                                signWrite(world, std::strlen(world), bx, by, bz, missingNul.data(), missingNul.size());
+                            std::string trailingPayload = writePayload;
+                            trailingPayload.push_back('x');
+                            const int   trailingSt = signWrite(world, std::strlen(world), bx, by, bz,
+                                                                       trailingPayload.data(), trailingPayload.size());
+                            const int   nullSt     = signWrite(world, std::strlen(world), bx, by, bz, nullptr, 0);
+                            std::string hugePayload(65536, 'A');
+                            hugePayload.append(8, '\0');
+                            const int hugeSt     = signWrite(world, std::strlen(world), bx, by, bz, hugePayload.data(),
+                                                                     hugePayload.size());
+                            const int writeNonSt = signWrite(world, std::strlen(world), bx, by + 1, bz,
+                                                                     writePayload.data(), writePayload.size());
+                            const int writeWorldSt =
+                                signWrite("NotAWorld", 9, bx, by, bz, writePayload.data(), writePayload.size());
+                            int         writeThreadSt = -1;
+                            std::thread writeWorker([&] {
+                                writeThreadSt = signWrite(world, std::strlen(world), bx, by, bz, writePayload.data(),
+                                                                  writePayload.size());
+                            });
+                            writeWorker.join();
+                            const char* writeError = signError();
+                            signWriteOk            = roundTrip && clearOk && shortSt == 1 && missingNulSt == 1 &&
+                                          trailingSt == 1 && nullSt == 1 && hugeSt == 1 && writeNonSt == 3 &&
+                                          writeWorldSt == 2 && writeThreadSt == 5 && writeError != nullptr &&
+                                          writeError[0] != '\0';
+                            out << "sign_write.roundtrip=" << (roundTrip ? "ok" : "FAIL")
+                                << " clear=" << (clearOk ? "ok" : "FAIL") << " statuses=" << writeSt << "," << clearSt
+                                << "," << shortSt << "," << missingNulSt << "," << trailingSt << "," << nullSt << ","
+                                << hugeSt << "," << writeNonSt << "," << writeWorldSt << "," << writeThreadSt << "\n";
+                            out << "sign_write=" << (signWriteOk ? "ok" : "FAIL") << "\n";
+                            out.flush();
+
                             int   flag      = -1;
                             bool  nullOk    = actorState(nullptr, &flag) == 1 && flag == 0;
                             int   state     = -1;
@@ -1427,7 +1524,7 @@ public:
                             {
                                 cleanup->setType("minecraft:air");
                             }
-                            signBridgeOk = readOk && actorOk;
+                            signBridgeOk = readOk && signWriteOk && actorOk;
                         }
 
                         out << "sec.entity_container\n";

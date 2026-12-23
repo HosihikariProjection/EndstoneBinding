@@ -1,7 +1,7 @@
 // Actor state and sign bridge for the Endstone surface.
 //
-// Reads actor SHEARED/LEASHED flags through the Bedrock entity context and sign text
-// through the block actor behind a dimension's BlockSource. The packet helpers decode
+// Reads actor SHEARED/LEASHED flags through the Bedrock entity context and reads or writes
+// sign text through the block actor behind a dimension's BlockSource. The packet helpers decode
 // Bedrock BlockActorData (56) and OpenSign (303) payloads from Endstone event objects.
 
 #include <algorithm>
@@ -209,16 +209,25 @@ std::string hs_encodeLines(HsLines const& lines)
     return encoded;
 }
 
-bool hs_readSignMessages(::BlockActor const* actor, std::string& front, std::string& back)
+enum class HsSignLayout
 {
+    Ok,
+    NotSign,
+    InvalidLayout,
+};
+
+HsSignLayout hs_signMessagePointers(::BlockActor const* actor, std::string*& front, std::string*& back)
+{
+    front = nullptr;
+    back  = nullptr;
     if (actor == nullptr)
     {
-        return false;
+        return HsSignLayout::NotSign;
     }
     auto const type = actor->getType();
     if (type != ::BlockActorType::Sign && type != ::BlockActorType::HangingSign)
     {
-        return false;
+        return HsSignLayout::NotSign;
     }
 
     auto const*           bytes        = reinterpret_cast<unsigned char const*>(actor);
@@ -228,7 +237,7 @@ bool hs_readSignMessages(::BlockActor const* actor, std::string& front, std::str
     if (bytes[waxed_offset] > 1)
     {
         // A non-boolean byte here means the block actor layout no longer matches.
-        return false;
+        return HsSignLayout::InvalidLayout;
     }
 
     void* front_raw = nullptr;
@@ -239,17 +248,30 @@ bool hs_readSignMessages(::BlockActor const* actor, std::string& front, std::str
     {
         if (raw != nullptr && reinterpret_cast<std::uintptr_t>(raw) < 0x10000)
         {
-            return false;
+            return HsSignLayout::InvalidLayout;
         }
     }
 
-    auto read_side = [&](void* raw, std::string& out) -> bool {
-        if (raw == nullptr)
+    front = static_cast<std::string*>(front_raw);
+    back  = static_cast<std::string*>(back_raw);
+    return HsSignLayout::Ok;
+}
+
+bool hs_readSignMessages(::BlockActor const* actor, std::string& front, std::string& back)
+{
+    std::string* front_ptr = nullptr;
+    std::string* back_ptr  = nullptr;
+    if (hs_signMessagePointers(actor, front_ptr, back_ptr) != HsSignLayout::Ok)
+    {
+        return false;
+    }
+
+    auto read_side = [&](std::string const* message, std::string& out) -> bool {
+        if (message == nullptr)
         {
             out.clear();
             return true;
         }
-        auto const* message = reinterpret_cast<std::string const*>(raw);
         if (message->size() > hs_maxSignMessageBytes)
         {
             return false;
@@ -257,7 +279,57 @@ bool hs_readSignMessages(::BlockActor const* actor, std::string& front, std::str
         out = *message;
         return true;
     };
-    return read_side(front_raw, front) && read_side(back_raw, back);
+    return read_side(front_ptr, front) && read_side(back_ptr, back);
+}
+
+bool hs_parseWritePayload(char const* text, std::size_t text_len, std::string& front, std::string& back)
+{
+    if (text == nullptr || text_len == 0)
+    {
+        return false;
+    }
+    std::size_t pos = 0;
+    for (int side = 0; side < 2; ++side)
+    {
+        std::string joined;
+        for (int line = 0; line < 4; ++line)
+        {
+            if (pos >= text_len)
+            {
+                return false;
+            }
+            char const* begin = text + pos;
+            char const* end   = static_cast<char const*>(std::memchr(begin, '\0', text_len - pos));
+            if (end == nullptr)
+            {
+                return false;
+            }
+            std::size_t const line_length = static_cast<std::size_t>(end - begin);
+            if (line_length > hs_maxSignMessageBytes)
+            {
+                return false;
+            }
+            if (line > 0)
+            {
+                joined.push_back('\n');
+            }
+            joined.append(begin, line_length);
+            if (joined.size() > hs_maxSignMessageBytes)
+            {
+                return false;
+            }
+            pos += line_length + 1;
+        }
+        if (side == 0)
+        {
+            front = std::move(joined);
+        }
+        else
+        {
+            back = std::move(joined);
+        }
+    }
+    return pos == text_len;
 }
 
 bool hs_readSignAtDimension(endstone::Dimension& dimension,
@@ -925,6 +997,92 @@ int hs_signRead(char const*  world,
     return hs_sign_ok;
 }
 
+int hs_signWrite(char const*  world,
+                 std::size_t  world_len,
+                 std::int32_t x,
+                 std::int32_t y,
+                 std::int32_t z,
+                 char const*  text,
+                 std::size_t  text_len)
+{
+    if (world == nullptr && world_len != 0)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "world pointer is null");
+    }
+    if (text == nullptr)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign text pointer is null");
+    }
+    std::string front_message;
+    std::string back_message;
+    if (!hs_parseWritePayload(text, text_len, front_message, back_message))
+    {
+        return hs_signFail(hs_sign_invalid_argument,
+                           "sign text must be exactly 8 NUL-terminated lines within 64 KiB per face");
+    }
+    std::string_view const world_view(world != nullptr ? world : "", world_len);
+    if (world_view.empty())
+    {
+        return hs_signFail(hs_sign_unknown_world, "world name is empty");
+    }
+    auto const& server = endstone::detail::getServer();
+    if (!server.isPrimaryThread())
+    {
+        return hs_signFail(hs_sign_wrong_thread, "sign write must run on the server thread");
+    }
+    auto* level = server.getLevel();
+    if (level == nullptr)
+    {
+        return hs_signFail(hs_sign_unknown_world, "the server level is not available");
+    }
+    auto* dimension = level->getDimension(std::string(world_view));
+    if (dimension == nullptr)
+    {
+        return hs_signFail(hs_sign_unknown_world, std::format("world '{}' was not found", world_view));
+    }
+    auto block = dimension->getBlockAt(x, y, z);
+    if (!block)
+    {
+        return hs_signFail(hs_sign_not_sign,
+                           std::format("block at {}, {}, {} in '{}' is not available", x, y, z, world_view));
+    }
+    auto const*      core_block = static_cast<endstone::core::EndstoneBlock const*>(block.get());
+    ::BlockSource&   source     = core_block->block_source_.get();
+    ::BlockPos const pos        = core_block->block_pos_;
+    if (pos.x != x || pos.y != y || pos.z != z)
+    {
+        return hs_signFail(hs_sign_internal_error, std::format("block at {}, {}, {} in '{}' resolved to {}, {}, {}", x,
+                                                               y, z, world_view, pos.x, pos.y, pos.z));
+    }
+    ::BlockActor const* actor = source.getBlockEntity(pos);
+    if (actor == nullptr)
+    {
+        return hs_signFail(hs_sign_not_sign,
+                           std::format("block at {}, {}, {} in '{}' has no block entity", x, y, z, world_view));
+    }
+    std::string* front_ptr = nullptr;
+    std::string* back_ptr  = nullptr;
+    auto const   layout    = hs_signMessagePointers(actor, front_ptr, back_ptr);
+    if (layout == HsSignLayout::NotSign)
+    {
+        return hs_signFail(hs_sign_not_sign,
+                           std::format("block at {}, {}, {} in '{}' is not a sign", x, y, z, world_view));
+    }
+    if (layout != HsSignLayout::Ok || front_ptr == nullptr || back_ptr == nullptr)
+    {
+        return hs_signFail(hs_sign_internal_error,
+                           std::format("sign text layout at {}, {}, {} in '{}' is unavailable", x, y, z, world_view));
+    }
+    *front_ptr           = std::move(front_message);
+    *back_ptr            = std::move(back_message);
+    auto* vanilla        = const_cast<::VanillaBlockActor*>(static_cast<::VanillaBlockActor const*>(actor));
+    auto* main_component = static_cast<::IVanillaMainBlockActorComponent*>(vanilla);
+    main_component->setChanged();
+    main_component->onChanged(source);
+    source.fireBlockEntityChanged(*const_cast<::BlockActor*>(actor));
+    return hs_sign_ok;
+}
+
 } // namespace
 
 extern "C"
@@ -973,6 +1131,29 @@ int hosihikari_endstone_sign_read(const char*  world,
     catch (...)
     {
         return hs_signFail(hs_sign_internal_error, "sign read failed: unknown exception");
+    }
+}
+
+int hosihikari_endstone_sign_write(const char*  world,
+                                   std::size_t  world_len,
+                                   std::int32_t x,
+                                   std::int32_t y,
+                                   std::int32_t z,
+                                   const char*  text,
+                                   std::size_t  text_len) noexcept
+{
+    try
+    {
+        clearLastError();
+        return hs_signWrite(world, world_len, x, y, z, text, text_len);
+    }
+    catch (std::exception const& error)
+    {
+        return hs_signFail(hs_sign_internal_error, std::format("sign write failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        return hs_signFail(hs_sign_internal_error, "sign write failed: unknown exception");
     }
 }
 
