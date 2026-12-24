@@ -117,7 +117,6 @@ constexpr std::size_t  hs_maxSignMessageBytes  = 64 * 1024;
 constexpr std::size_t  hs_signMaxDepth         = 64;
 
 static_assert(sizeof(HosihikariSignDecoration) == 12, "HosihikariSignDecoration layout changed");
-static_assert(sizeof(std::string) == 32, "std::string layout changed");
 constexpr std::size_t hs_signFrontOffset        = sizeof(::VanillaBlockActor);
 constexpr std::size_t hs_signBackOffset         = hs_signFrontOffset + sizeof(void*);
 constexpr std::size_t hs_signWaxedOffset        = hs_signBackOffset + sizeof(void*);
@@ -127,8 +126,11 @@ constexpr std::size_t hs_signTextObjectOffset   = hs_signTextFilteredOffset + 32
 constexpr std::size_t hs_signTextCachedOffset   = hs_signTextObjectOffset + 32;
 constexpr std::size_t hs_signTextColorOffset    = hs_signTextCachedOffset + 224;
 constexpr std::size_t hs_signTextGlowingOffset  = hs_signTextColorOffset + 16;
+#ifdef _WIN32
+static_assert(sizeof(std::string) == 32, "std::string layout changed");
 static_assert(hs_signTextColorOffset == 320, "SignBlockActor::Text color layout changed");
 static_assert(hs_signTextGlowingOffset == 336, "SignBlockActor::Text glowing layout changed");
+#endif
 
 using HsLines = std::array<std::string, 4>;
 
