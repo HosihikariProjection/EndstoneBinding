@@ -11,6 +11,7 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <condition_variable>
@@ -114,6 +115,20 @@ constexpr std::int32_t hs_packetBlockActorData = 56;
 constexpr std::int32_t hs_packetOpenSign       = 303;
 constexpr std::size_t  hs_maxSignMessageBytes  = 64 * 1024;
 constexpr std::size_t  hs_signMaxDepth         = 64;
+
+static_assert(sizeof(HosihikariSignDecoration) == 12, "HosihikariSignDecoration layout changed");
+static_assert(sizeof(std::string) == 32, "std::string layout changed");
+constexpr std::size_t hs_signFrontOffset        = sizeof(::VanillaBlockActor);
+constexpr std::size_t hs_signBackOffset         = hs_signFrontOffset + sizeof(void*);
+constexpr std::size_t hs_signWaxedOffset        = hs_signBackOffset + sizeof(void*);
+constexpr std::size_t hs_signTextMessageOffset  = 0;
+constexpr std::size_t hs_signTextFilteredOffset = hs_signTextMessageOffset + 32;
+constexpr std::size_t hs_signTextObjectOffset   = hs_signTextFilteredOffset + 32;
+constexpr std::size_t hs_signTextCachedOffset   = hs_signTextObjectOffset + 32;
+constexpr std::size_t hs_signTextColorOffset    = hs_signTextCachedOffset + 224;
+constexpr std::size_t hs_signTextGlowingOffset  = hs_signTextColorOffset + 16;
+static_assert(hs_signTextColorOffset == 320, "SignBlockActor::Text color layout changed");
+static_assert(hs_signTextGlowingOffset == 336, "SignBlockActor::Text glowing layout changed");
 
 using HsLines = std::array<std::string, 4>;
 
@@ -230,11 +245,8 @@ HsSignLayout hs_signMessagePointers(::BlockActor const* actor, std::string*& fro
         return HsSignLayout::NotSign;
     }
 
-    auto const*           bytes        = reinterpret_cast<unsigned char const*>(actor);
-    constexpr std::size_t front_offset = sizeof(::VanillaBlockActor);
-    constexpr std::size_t back_offset  = front_offset + sizeof(void*);
-    constexpr std::size_t waxed_offset = back_offset + sizeof(void*);
-    if (bytes[waxed_offset] > 1)
+    auto const* bytes = reinterpret_cast<unsigned char const*>(actor);
+    if (bytes[hs_signWaxedOffset] > 1)
     {
         // A non-boolean byte here means the block actor layout no longer matches.
         return HsSignLayout::InvalidLayout;
@@ -242,8 +254,8 @@ HsSignLayout hs_signMessagePointers(::BlockActor const* actor, std::string*& fro
 
     void* front_raw = nullptr;
     void* back_raw  = nullptr;
-    std::memcpy(&front_raw, bytes + front_offset, sizeof(front_raw));
-    std::memcpy(&back_raw, bytes + back_offset, sizeof(back_raw));
+    std::memcpy(&front_raw, bytes + hs_signFrontOffset, sizeof(front_raw));
+    std::memcpy(&back_raw, bytes + hs_signBackOffset, sizeof(back_raw));
     for (void* raw : {front_raw, back_raw})
     {
         if (raw != nullptr && reinterpret_cast<std::uintptr_t>(raw) < 0x10000)
@@ -997,29 +1009,21 @@ int hs_signRead(char const*  world,
     return hs_sign_ok;
 }
 
-int hs_signWrite(char const*  world,
-                 std::size_t  world_len,
-                 std::int32_t x,
-                 std::int32_t y,
-                 std::int32_t z,
-                 char const*  text,
-                 std::size_t  text_len)
+struct HsSignTarget
 {
-    if (world == nullptr && world_len != 0)
-    {
-        return hs_signFail(hs_sign_invalid_argument, "world pointer is null");
-    }
-    if (text == nullptr)
-    {
-        return hs_signFail(hs_sign_invalid_argument, "sign text pointer is null");
-    }
-    std::string front_message;
-    std::string back_message;
-    if (!hs_parseWritePayload(text, text_len, front_message, back_message))
-    {
-        return hs_signFail(hs_sign_invalid_argument,
-                           "sign text must be exactly 8 NUL-terminated lines within 64 KiB per face");
-    }
+    ::BlockSource*      source = nullptr;
+    ::BlockActor const* actor  = nullptr;
+};
+
+int hs_locateSignTarget(char const*   world,
+                        std::size_t   world_len,
+                        std::int32_t  x,
+                        std::int32_t  y,
+                        std::int32_t  z,
+                        char const*   operation,
+                        HsSignTarget& out)
+{
+    out = {};
     std::string_view const world_view(world != nullptr ? world : "", world_len);
     if (world_view.empty())
     {
@@ -1028,7 +1032,7 @@ int hs_signWrite(char const*  world,
     auto const& server = endstone::detail::getServer();
     if (!server.isPrimaryThread())
     {
-        return hs_signFail(hs_sign_wrong_thread, "sign write must run on the server thread");
+        return hs_signFail(hs_sign_wrong_thread, std::format("{} must run on the server thread", operation));
     }
     auto* level = server.getLevel();
     if (level == nullptr)
@@ -1060,9 +1064,83 @@ int hs_signWrite(char const*  world,
         return hs_signFail(hs_sign_not_sign,
                            std::format("block at {}, {}, {} in '{}' has no block entity", x, y, z, world_view));
     }
-    std::string* front_ptr = nullptr;
-    std::string* back_ptr  = nullptr;
-    auto const   layout    = hs_signMessagePointers(actor, front_ptr, back_ptr);
+    out.source = &source;
+    out.actor  = actor;
+    return hs_sign_ok;
+}
+
+std::uint32_t hs_channelToByte(float value)
+{
+    if (!(value > 0.0f))
+    {
+        return 0;
+    }
+    float const clamped = value < 1.0f ? value : 1.0f;
+    return static_cast<std::uint32_t>(std::lround(clamped * 255.0f));
+}
+
+std::uint32_t hs_colorToRgb(float const* channels)
+{
+    return (hs_channelToByte(channels[0]) << 16) | (hs_channelToByte(channels[1]) << 8) | hs_channelToByte(channels[2]);
+}
+
+bool hs_decodeSideDecoration(std::string const* text, bool front, HosihikariSignDecoration& out)
+{
+    auto const* bytes = reinterpret_cast<unsigned char const*>(text);
+    float       channels[4]{};
+    std::memcpy(channels, bytes + hs_signTextColorOffset, sizeof(channels));
+    std::uint8_t const glowing = bytes[hs_signTextGlowingOffset];
+    if (glowing > 1)
+    {
+        return false;
+    }
+    std::uint32_t const color = hs_colorToRgb(channels);
+    if (front)
+    {
+        out.front_color   = color;
+        out.front_glowing = glowing;
+    }
+    else
+    {
+        out.back_color   = color;
+        out.back_glowing = glowing;
+    }
+    return true;
+}
+
+void hs_encodeSideDecoration(std::string* text, std::uint32_t color, std::uint8_t glowing)
+{
+    auto* bytes       = reinterpret_cast<unsigned char*>(text);
+    float channels[4] = {
+        static_cast<float>((color >> 16) & 0xFFu) / 255.0f,
+        static_cast<float>((color >> 8) & 0xFFu) / 255.0f,
+        static_cast<float>(color & 0xFFu) / 255.0f,
+        1.0f,
+    };
+    std::memcpy(bytes + hs_signTextColorOffset, channels, sizeof(channels));
+    bytes[hs_signTextGlowingOffset] = glowing;
+}
+
+int hs_applySignWrite(char const*                     world,
+                      std::size_t                     world_len,
+                      std::int32_t                    x,
+                      std::int32_t                    y,
+                      std::int32_t                    z,
+                      std::string                     front_message,
+                      std::string                     back_message,
+                      HosihikariSignDecoration const* decoration,
+                      char const*                     operation)
+{
+    HsSignTarget target;
+    int const    located = hs_locateSignTarget(world, world_len, x, y, z, operation, target);
+    if (located != hs_sign_ok)
+    {
+        return located;
+    }
+    std::string*           front_ptr = nullptr;
+    std::string*           back_ptr  = nullptr;
+    auto const             layout    = hs_signMessagePointers(target.actor, front_ptr, back_ptr);
+    std::string_view const world_view(world != nullptr ? world : "", world_len);
     if (layout == HsSignLayout::NotSign)
     {
         return hs_signFail(hs_sign_not_sign,
@@ -1073,14 +1151,141 @@ int hs_signWrite(char const*  world,
         return hs_signFail(hs_sign_internal_error,
                            std::format("sign text layout at {}, {}, {} in '{}' is unavailable", x, y, z, world_view));
     }
+    if (decoration != nullptr)
+    {
+        auto* actor_bytes = const_cast<unsigned char*>(reinterpret_cast<unsigned char const*>(target.actor));
+        actor_bytes[hs_signWaxedOffset] = decoration->waxed;
+        hs_encodeSideDecoration(front_ptr, decoration->front_color, decoration->front_glowing);
+        hs_encodeSideDecoration(back_ptr, decoration->back_color, decoration->back_glowing);
+    }
     *front_ptr           = std::move(front_message);
     *back_ptr            = std::move(back_message);
-    auto* vanilla        = const_cast<::VanillaBlockActor*>(static_cast<::VanillaBlockActor const*>(actor));
+    auto* vanilla        = const_cast<::VanillaBlockActor*>(static_cast<::VanillaBlockActor const*>(target.actor));
     auto* main_component = static_cast<::IVanillaMainBlockActorComponent*>(vanilla);
     main_component->setChanged();
-    main_component->onChanged(source);
-    source.fireBlockEntityChanged(*const_cast<::BlockActor*>(actor));
+    main_component->onChanged(*target.source);
+    target.source->fireBlockEntityChanged(*const_cast<::BlockActor*>(target.actor));
     return hs_sign_ok;
+}
+
+int hs_signWrite(char const*  world,
+                 std::size_t  world_len,
+                 std::int32_t x,
+                 std::int32_t y,
+                 std::int32_t z,
+                 char const*  text,
+                 std::size_t  text_len)
+{
+    if (world == nullptr && world_len != 0)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "world pointer is null");
+    }
+    if (text == nullptr)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign text pointer is null");
+    }
+    std::string front_message;
+    std::string back_message;
+    if (!hs_parseWritePayload(text, text_len, front_message, back_message))
+    {
+        return hs_signFail(hs_sign_invalid_argument,
+                           "sign text must be exactly 8 NUL-terminated lines within 64 KiB per face");
+    }
+    return hs_applySignWrite(world, world_len, x, y, z, std::move(front_message), std::move(back_message), nullptr,
+                             "sign write");
+}
+
+int hs_signReadDecoration(char const*               world,
+                          std::size_t               world_len,
+                          std::int32_t              x,
+                          std::int32_t              y,
+                          std::int32_t              z,
+                          HosihikariSignDecoration* out_decoration)
+{
+    if (out_decoration != nullptr)
+    {
+        *out_decoration = {};
+    }
+    if (world == nullptr && world_len != 0)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "world pointer is null");
+    }
+    if (out_decoration == nullptr)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign decoration output must not be null");
+    }
+    HsSignTarget target;
+    int const    located = hs_locateSignTarget(world, world_len, x, y, z, "sign decoration read", target);
+    if (located != hs_sign_ok)
+    {
+        return located;
+    }
+    std::string*           front_ptr = nullptr;
+    std::string*           back_ptr  = nullptr;
+    auto const             layout    = hs_signMessagePointers(target.actor, front_ptr, back_ptr);
+    std::string_view const world_view(world != nullptr ? world : "", world_len);
+    if (layout == HsSignLayout::NotSign)
+    {
+        return hs_signFail(hs_sign_not_sign,
+                           std::format("block at {}, {}, {} in '{}' is not a sign", x, y, z, world_view));
+    }
+    if (layout != HsSignLayout::Ok || front_ptr == nullptr || back_ptr == nullptr)
+    {
+        return hs_signFail(hs_sign_internal_error,
+                           std::format("sign decoration layout at {}, {}, {} in '{}' is unavailable", x, y, z,
+                                       world_view));
+    }
+    HosihikariSignDecoration result{};
+    auto const*              actor_bytes = reinterpret_cast<unsigned char const*>(target.actor);
+    result.waxed                         = actor_bytes[hs_signWaxedOffset];
+    if (!hs_decodeSideDecoration(front_ptr, true, result) || !hs_decodeSideDecoration(back_ptr, false, result))
+    {
+        return hs_signFail(hs_sign_internal_error,
+                           std::format("sign decoration layout at {}, {}, {} in '{}' is unavailable", x, y, z,
+                                       world_view));
+    }
+    *out_decoration = result;
+    return hs_sign_ok;
+}
+
+int hs_signWriteDecoration(char const*                     world,
+                           std::size_t                     world_len,
+                           std::int32_t                    x,
+                           std::int32_t                    y,
+                           std::int32_t                    z,
+                           HosihikariSignDecoration const* decoration,
+                           char const*                     text,
+                           std::size_t                     text_len)
+{
+    if (world == nullptr && world_len != 0)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "world pointer is null");
+    }
+    if (decoration == nullptr)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign decoration must not be null");
+    }
+    if (decoration->front_color > 0x00FFFFFFu || decoration->back_color > 0x00FFFFFFu)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign decoration colors must be 0x00RRGGBB");
+    }
+    if (decoration->front_glowing > 1 || decoration->back_glowing > 1 || decoration->waxed > 1)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign decoration flags must be 0 or 1");
+    }
+    if (text == nullptr)
+    {
+        return hs_signFail(hs_sign_invalid_argument, "sign text pointer is null");
+    }
+    std::string front_message;
+    std::string back_message;
+    if (!hs_parseWritePayload(text, text_len, front_message, back_message))
+    {
+        return hs_signFail(hs_sign_invalid_argument,
+                           "sign text must be exactly 8 NUL-terminated lines within 64 KiB per face");
+    }
+    return hs_applySignWrite(world, world_len, x, y, z, std::move(front_message), std::move(back_message), decoration,
+                             "sign decoration write");
 }
 
 } // namespace
@@ -1160,6 +1365,52 @@ int hosihikari_endstone_sign_write(const char*  world,
 const char* hosihikari_endstone_sign_last_error() noexcept
 {
     return lastError();
+}
+
+int hosihikari_endstone_sign_read_decoration(const char*               world,
+                                             std::size_t               world_len,
+                                             std::int32_t              x,
+                                             std::int32_t              y,
+                                             std::int32_t              z,
+                                             HosihikariSignDecoration* out_decoration) noexcept
+{
+    try
+    {
+        clearLastError();
+        return hs_signReadDecoration(world, world_len, x, y, z, out_decoration);
+    }
+    catch (std::exception const& error)
+    {
+        return hs_signFail(hs_sign_internal_error, std::format("sign decoration read failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        return hs_signFail(hs_sign_internal_error, "sign decoration read failed: unknown exception");
+    }
+}
+
+int hosihikari_endstone_sign_write_decoration(const char*                     world,
+                                              std::size_t                     world_len,
+                                              std::int32_t                    x,
+                                              std::int32_t                    y,
+                                              std::int32_t                    z,
+                                              const HosihikariSignDecoration* decoration,
+                                              const char*                     text,
+                                              std::size_t                     text_len) noexcept
+{
+    try
+    {
+        clearLastError();
+        return hs_signWriteDecoration(world, world_len, x, y, z, decoration, text, text_len);
+    }
+    catch (std::exception const& error)
+    {
+        return hs_signFail(hs_sign_internal_error, std::format("sign decoration write failed: {}", error.what()));
+    }
+    catch (...)
+    {
+        return hs_signFail(hs_sign_internal_error, "sign decoration write failed: unknown exception");
+    }
 }
 
 int hosihikari_endstone_sign_open_packet(const void*   packet_send_event,
