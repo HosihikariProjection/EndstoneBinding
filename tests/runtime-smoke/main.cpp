@@ -503,6 +503,17 @@ std::string buildSignWritePayload(const std::array<const char*, 4>& front, const
     }
     return payload;
 }
+
+struct NativeSignDecoration
+{
+    std::uint32_t front_color;
+    std::uint32_t back_color;
+    std::uint8_t  front_glowing;
+    std::uint8_t  back_glowing;
+    std::uint8_t  waxed;
+    std::uint8_t  reserved;
+};
+static_assert(sizeof(NativeSignDecoration) == 12, "sign decoration ABI changed");
 constexpr std::size_t alignUp(std::size_t value, std::size_t alignment)
 {
     return (value + alignment - 1) / alignment * alignment;
@@ -1357,29 +1368,40 @@ public:
 
                         out << "sec.sign\n";
                         out.flush();
-                        using SignReadFn   = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                        using SignReadFn  = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
                                                    char*, std::size_t, std::size_t*);
-                        using SignWriteFn  = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                        using SignWriteFn = int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
                                                     const char*, std::size_t);
+                        using SignReadDecorationFn = int (*)(const char*, std::size_t, std::int32_t, std::int32_t,
+                                                             std::int32_t, NativeSignDecoration*);
+                        using SignWriteDecorationFn =
+                            int (*)(const char*, std::size_t, std::int32_t, std::int32_t, std::int32_t,
+                                    const NativeSignDecoration*, const char*, std::size_t);
                         using SignErrorFn  = const char* (*)();
                         using ActorStateFn = int (*)(const void*, int*);
                         auto signRead =
                             reinterpret_cast<SignReadFn>(GetProcAddress(shim, "hosihikari_endstone_sign_read"));
                         auto signWrite =
                             reinterpret_cast<SignWriteFn>(GetProcAddress(shim, "hosihikari_endstone_sign_write"));
+                        auto signReadDecoration = reinterpret_cast<SignReadDecorationFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_sign_read_decoration"));
+                        auto signWriteDecoration = reinterpret_cast<SignWriteDecorationFn>(
+                            GetProcAddress(shim, "hosihikari_endstone_sign_write_decoration"));
                         auto signError =
                             reinterpret_cast<SignErrorFn>(GetProcAddress(shim, "hosihikari_endstone_sign_last_error"));
                         auto actorState =
                             reinterpret_cast<ActorStateFn>(GetProcAddress(shim, "hosihikari_endstone_actor_state"));
                         auto actorStateError = reinterpret_cast<SignErrorFn>(
                             GetProcAddress(shim, "hosihikari_endstone_actor_state_last_error"));
-                        bool signApiOk =
-                            signRead && signWrite && signError && actorState && actorStateError && overworld != nullptr;
+                        bool signApiOk = signRead && signWrite && signReadDecoration && signWriteDecoration &&
+                                         signError && actorState && actorStateError && overworld != nullptr;
                         out << "sign.exports=" << (signApiOk ? "ok" : "FAIL") << "\n";
                         out.flush();
-                        bool readOk      = false;
-                        bool signWriteOk = false;
-                        bool actorOk     = false;
+                        bool readOk       = false;
+                        bool signWriteOk  = false;
+                        bool defaultDecOk = false;
+                        bool decorationOk = false;
+                        bool actorOk      = false;
                         if (signApiOk)
                         {
                             const char* world = "Overworld";
@@ -1417,6 +1439,22 @@ public:
                                 << " filled=" << filled << " small_status=" << smallSt << " small_len=" << smallLen
                                 << " non_sign=" << nonSt << " world=" << worldSt << "\n";
                             out << "sign_read=" << (readOk ? "ok" : "FAIL") << "\n";
+                            out.flush();
+
+                            NativeSignDecoration defaultDeco{0xFFFFFFFFu, 0xFFFFFFFFu, 7, 7, 7, 7};
+                            const int            defDecSt =
+                                signReadDecoration(world, std::strlen(world), bx, by, bz, &defaultDeco);
+                            defaultDecOk = defDecSt == 0 && defaultDeco.front_color == 0 &&
+                                           defaultDeco.back_color == 0 && defaultDeco.front_glowing == 0 &&
+                                           defaultDeco.back_glowing == 0 && defaultDeco.waxed == 0 &&
+                                           defaultDeco.reserved == 0;
+                            out << "sign_decoration.default=" << (defaultDecOk ? "ok" : "FAIL")
+                                << " status=" << defDecSt << " front=" << defaultDeco.front_color
+                                << " back=" << defaultDeco.back_color
+                                << " glow=" << static_cast<int>(defaultDeco.front_glowing) << ","
+                                << static_cast<int>(defaultDeco.back_glowing)
+                                << " waxed=" << static_cast<int>(defaultDeco.waxed)
+                                << " reserved=" << static_cast<int>(defaultDeco.reserved) << "\n";
                             out.flush();
 
                             std::string const writePayload =
@@ -1494,6 +1532,178 @@ public:
                             out << "sign_write=" << (signWriteOk ? "ok" : "FAIL") << "\n";
                             out.flush();
 
+                            auto readSignLines = [&](std::vector<std::string>& lines) -> bool {
+                                std::size_t needNow = 0;
+                                if (signRead(world, std::strlen(world), bx, by, bz, nullptr, 0, &needNow) != 0)
+                                {
+                                    return false;
+                                }
+                                std::vector<char> linesBuffer(needNow ? needNow : 1);
+                                std::size_t       linesFilled = 0;
+                                if (signRead(world, std::strlen(world), bx, by, bz, linesBuffer.data(),
+                                                     linesBuffer.size(), &linesFilled) != 0)
+                                {
+                                    return false;
+                                }
+                                lines = splitNulLines(linesBuffer.data(), linesFilled, 8);
+                                return lines.size() == 8;
+                            };
+
+                            NativeSignDecoration deco{};
+                            deco.front_color   = 0x123456u;
+                            deco.back_color    = 0xABCDEFu;
+                            deco.front_glowing = 1;
+                            deco.back_glowing  = 0;
+                            deco.waxed         = 1;
+                            std::string const decoPayload =
+                                buildSignWritePayload({"Deco F1", "", "", "\xE8\x89\xB2\xE5\xBD\xA9"},
+                                                              {"Deco B1", "", "", "Deco B4"});
+                            const int decoWriteSt = signWriteDecoration(world, std::strlen(world), bx, by, bz, &deco,
+                                                                                decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration decoRead{0xFFFFFFFFu, 0xFFFFFFFFu, 7, 7, 7, 7};
+                            const int decoReadSt = signReadDecoration(world, std::strlen(world), bx, by, bz, &decoRead);
+                            std::vector<std::string> decoLines;
+                            const bool               decoTextOk =
+                                readSignLines(decoLines) &&
+                                decoLines == std::vector<std::string>{"Deco F1", "", "", "\xE8\x89\xB2\xE5\xBD\xA9",
+                                                                      "Deco B1", "", "", "Deco B4"};
+                            const bool decoRoundTrip = decoWriteSt == 0 && decoReadSt == 0 &&
+                                                       decoRead.front_color == 0x123456u &&
+                                                       decoRead.back_color == 0xABCDEFu &&
+                                                       decoRead.front_glowing == 1 && decoRead.back_glowing == 0 &&
+                                                       decoRead.waxed == 1 && decoRead.reserved == 0 && decoTextOk;
+
+                            std::string const textOnlyPayload =
+                                buildSignWritePayload({"Text only", "", "", ""}, {"Back only", "", "", ""});
+                            const int            textOnlySt = signWrite(world, std::strlen(world), bx, by, bz,
+                                                                                textOnlyPayload.data(), textOnlyPayload.size());
+                            NativeSignDecoration afterTextOnly{};
+                            const int            afterTextOnlySt =
+                                signReadDecoration(world, std::strlen(world), bx, by, bz, &afterTextOnly);
+                            std::vector<std::string> textOnlyLines;
+                            const bool               preserveOk = textOnlySt == 0 && afterTextOnlySt == 0 &&
+                                                    afterTextOnly.front_color == deco.front_color &&
+                                                    afterTextOnly.back_color == deco.back_color &&
+                                                    afterTextOnly.front_glowing == deco.front_glowing &&
+                                                    afterTextOnly.back_glowing == deco.back_glowing &&
+                                                    afterTextOnly.waxed == deco.waxed && afterTextOnly.reserved == 0 &&
+                                                    readSignLines(textOnlyLines) &&
+                                                    textOnlyLines == std::vector<std::string>{"Text only", "", "", "",
+                                                                                              "Back only", "", "", ""};
+
+                            NativeSignDecoration deco2{};
+                            deco2.front_color   = 0x0000FFu;
+                            deco2.back_color    = 0x336699u;
+                            deco2.front_glowing = 0;
+                            deco2.back_glowing  = 1;
+                            deco2.waxed         = 0;
+                            std::string const clearDecoPayload(8, '\0');
+                            const int         deco2WriteSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &deco2,
+                                                            clearDecoPayload.data(), clearDecoPayload.size());
+                            NativeSignDecoration deco2Read{};
+                            const int            deco2ReadSt =
+                                signReadDecoration(world, std::strlen(world), bx, by, bz, &deco2Read);
+                            std::vector<std::string> deco2Lines;
+                            const bool               deco2Ok = deco2WriteSt == 0 && deco2ReadSt == 0 &&
+                                                 deco2Read.front_color == 0x0000FFu &&
+                                                 deco2Read.back_color == 0x336699u && deco2Read.front_glowing == 0 &&
+                                                 deco2Read.back_glowing == 1 && deco2Read.waxed == 0 &&
+                                                 deco2Read.reserved == 0 && readSignLines(deco2Lines) &&
+                                                 deco2Lines == std::vector<std::string>{"", "", "", "", "", "", "", ""};
+
+                            NativeSignDecoration zeroDeco{};
+                            const int            zeroWriteSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &zeroDeco,
+                                                            clearDecoPayload.data(), clearDecoPayload.size());
+                            NativeSignDecoration zeroRead{};
+                            const int zeroReadSt = signReadDecoration(world, std::strlen(world), bx, by, bz, &zeroRead);
+                            const bool zeroOk    = zeroWriteSt == 0 && zeroReadSt == 0 && zeroRead.front_color == 0 &&
+                                                zeroRead.back_color == 0 && zeroRead.front_glowing == 0 &&
+                                                zeroRead.back_glowing == 0 && zeroRead.waxed == 0 &&
+                                                zeroRead.reserved == 0;
+
+                            const int decoNullSt = signWriteDecoration(world, std::strlen(world), bx, by, bz, nullptr,
+                                                                               decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration badColor{};
+                            badColor.front_color = 0x01000000u;
+                            const int badColorSt = signWriteDecoration(world, std::strlen(world), bx, by, bz, &badColor,
+                                                                               decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration badColorBack{};
+                            badColorBack.back_color = 0x01000000u;
+                            const int badColorBackSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &badColorBack,
+                                                            decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration badGlowFront{};
+                            badGlowFront.front_glowing = 2;
+                            const int badGlowFrontSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &badGlowFront,
+                                                            decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration badGlowBack{};
+                            badGlowBack.back_glowing = 2;
+                            const int badGlowBackSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &badGlowBack,
+                                                            decoPayload.data(), decoPayload.size());
+                            NativeSignDecoration badWaxed{};
+                            badWaxed.waxed       = 2;
+                            const int badWaxedSt = signWriteDecoration(world, std::strlen(world), bx, by, bz, &badWaxed,
+                                                                               decoPayload.data(), decoPayload.size());
+                            std::string const badDecoText(decoPayload.data(), 7);
+                            const int         badDecoTextSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &zeroDeco,
+                                                            badDecoText.data(), badDecoText.size());
+                            const int decoNullTextSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by, bz, &zeroDeco, nullptr, 0);
+                            const int decoNonSt =
+                                signWriteDecoration(world, std::strlen(world), bx, by + 1, bz, &zeroDeco,
+                                                            decoPayload.data(), decoPayload.size());
+                            const int   decoWorldSt  = signWriteDecoration("NotAWorld", 9, bx, by, bz, &zeroDeco,
+                                                                                   decoPayload.data(), decoPayload.size());
+                            int         decoThreadSt = -1;
+                            std::thread decoWorker([&] {
+                                decoThreadSt = signWriteDecoration(world, std::strlen(world), bx, by, bz, &zeroDeco,
+                                                                           decoPayload.data(), decoPayload.size());
+                            });
+                            decoWorker.join();
+
+                            const int readNullSt = signReadDecoration(world, std::strlen(world), bx, by, bz, nullptr);
+                            NativeSignDecoration readPoison{0xFFFFFFFFu, 0xFFFFFFFFu, 7, 7, 7, 7};
+                            const int            readNonSt =
+                                signReadDecoration(world, std::strlen(world), bx, by + 1, bz, &readPoison);
+                            const bool readNonZero = readPoison.front_color == 0 && readPoison.back_color == 0 &&
+                                                     readPoison.front_glowing == 0 && readPoison.back_glowing == 0 &&
+                                                     readPoison.waxed == 0 && readPoison.reserved == 0;
+                            const int   readWorldSt      = signReadDecoration("NotAWorld", 9, bx, by, bz, &readPoison);
+                            const int   readEmptyWorldSt = signReadDecoration("", 0, bx, by, bz, &readPoison);
+                            int         readThreadSt     = -1;
+                            std::thread readDecoWorker([&] {
+                                NativeSignDecoration tmp{};
+                                readThreadSt = signReadDecoration(world, std::strlen(world), bx, by, bz, &tmp);
+                            });
+                            readDecoWorker.join();
+
+                            const char* decoError = signError();
+                            const bool  validationOk =
+                                decoNullSt == 1 && badColorSt == 1 && badColorBackSt == 1 && badGlowFrontSt == 1 &&
+                                badGlowBackSt == 1 && badWaxedSt == 1 && badDecoTextSt == 1 && decoNullTextSt == 1 &&
+                                decoNonSt == 3 && decoWorldSt == 2 && decoThreadSt == 5 && readNullSt == 1 &&
+                                readNonSt == 3 && readNonZero && readWorldSt == 2 && readEmptyWorldSt == 2 &&
+                                readThreadSt == 5 && decoError != nullptr && decoError[0] != '\0';
+                            decorationOk =
+                                defaultDecOk && decoRoundTrip && preserveOk && deco2Ok && zeroOk && validationOk;
+                            out << "sign_decoration.roundtrip=" << (decoRoundTrip ? "ok" : "FAIL")
+                                << " preserve=" << (preserveOk ? "ok" : "FAIL")
+                                << " second=" << (deco2Ok ? "ok" : "FAIL") << " zero=" << (zeroOk ? "ok" : "FAIL")
+                                << " statuses=" << decoWriteSt << "," << decoReadSt << "," << textOnlySt << ","
+                                << afterTextOnlySt << "," << deco2WriteSt << "," << deco2ReadSt << "," << zeroWriteSt
+                                << "," << zeroReadSt << "," << decoNullSt << "," << badColorSt << "," << badColorBackSt
+                                << "," << badGlowFrontSt << "," << badGlowBackSt << "," << badWaxedSt << ","
+                                << badDecoTextSt << "," << decoNullTextSt << "," << decoNonSt << "," << decoWorldSt
+                                << "," << decoThreadSt << "," << readNullSt << "," << readNonSt << "," << readWorldSt
+                                << "," << readEmptyWorldSt << "," << readThreadSt << "\n";
+                            out << "sign_decoration=" << (decorationOk ? "ok" : "FAIL") << "\n";
+                            out.flush();
+
                             int   flag      = -1;
                             bool  nullOk    = actorState(nullptr, &flag) == 1 && flag == 0;
                             int   state     = -1;
@@ -1524,7 +1734,7 @@ public:
                             {
                                 cleanup->setType("minecraft:air");
                             }
-                            signBridgeOk = readOk && signWriteOk && actorOk;
+                            signBridgeOk = readOk && signWriteOk && decorationOk && actorOk;
                         }
 
                         out << "sec.entity_container\n";

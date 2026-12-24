@@ -67,6 +67,42 @@ HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_sign_write(const char*  world,
                                                           const char*  text,
                                                           std::size_t  text_len) noexcept;
 
+struct HosihikariSignDecoration
+{
+    std::uint32_t front_color;   // 0x00RRGGBB
+    std::uint32_t back_color;    // 0x00RRGGBB
+    std::uint8_t  front_glowing; // 0/1
+    std::uint8_t  back_glowing;  // 0/1
+    std::uint8_t  waxed;         // 0/1
+    std::uint8_t  reserved;      // 0
+};
+
+// Reads the color, glowing and waxed decoration of both sign sides.
+// Colors are reported as 0x00RRGGBB from the sign's normalized RGB color channels, ignoring
+// alpha; glowing and waxed are 0 or 1. The output is zeroed on entry and returns
+// hs_sign_ok only when the sign layout is readable. Must run on the server thread.
+HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_sign_read_decoration(const char*               world,
+                                                                    std::size_t               world_len,
+                                                                    std::int32_t              x,
+                                                                    std::int32_t              y,
+                                                                    std::int32_t              z,
+                                                                    HosihikariSignDecoration* out_decoration) noexcept;
+
+// Replaces both text faces and their decoration in one call.
+// `decoration` carries 0x00RRGGBB colors and 0/1 flags; colors above 0x00FFFFFF and flags
+// other than 0/1 are rejected. `text` follows the same 8 NUL-terminated line payload rules
+// as hosihikari_endstone_sign_write. The text, per-side color/glowing fields, and waxed bit
+// are written before the block actor is marked changed and announced. Must run on the
+// server thread.
+HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_sign_write_decoration(const char*                     world,
+                                                                     std::size_t                     world_len,
+                                                                     std::int32_t                    x,
+                                                                     std::int32_t                    y,
+                                                                     std::int32_t                    z,
+                                                                     const HosihikariSignDecoration* decoration,
+                                                                     const char*                     text,
+                                                                     std::size_t                     text_len) noexcept;
+
 HOSIHIKARI_SHIM_EXPORT const char* hosihikari_endstone_sign_last_error() noexcept;
 
 enum HosihikariSignPacketStatus : std::int32_t
