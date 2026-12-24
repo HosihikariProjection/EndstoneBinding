@@ -1,8 +1,8 @@
 // Actor state and sign bridge for the Endstone surface.
 //
-// Endstone 0.11.16 exposes no sheared/leashed flags, sign text, or sign edit event.
-// The shim reads actor flags through the entity data component and sign text through
-// the block entity behind a dimension's BlockSource. The packet helpers decode the
+// Endstone 0.11.16 exposes no sheared/leashed flags, sign text snapshot, or sign write helper.
+// The shim reads actor flags through the entity data component and reads or writes sign text
+// through the block entity behind a dimension's BlockSource. The packet helpers decode the
 // Bedrock BlockActorData (56) and OpenSign (303) payloads from Endstone packet events.
 #pragma once
 
@@ -51,6 +51,21 @@ HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_sign_read(const char*  world,
                                                          char*        out,
                                                          std::size_t  capacity,
                                                          std::size_t* length) noexcept;
+
+// Replaces both sides of the sign at (x, y, z) in the named dimension.
+// `text` is the same 8 NUL-terminated UTF-8 lines as hosihikari_endstone_sign_read produces:
+// 4 front lines then 4 back lines, and must consume exactly text_len bytes. Each side's four
+// lines are joined with '\n' and stored in the sign's Text::mMessage; four empty lines clear
+// that side. Returns hs_sign_invalid_argument for a null, empty or malformed payload, trailing
+// bytes after the eighth line, or a side message over 64 KiB. The block actor is marked
+// changed and announced after both sides are written. Must run on the server thread.
+HOSIHIKARI_SHIM_EXPORT int hosihikari_endstone_sign_write(const char*  world,
+                                                          std::size_t  world_len,
+                                                          std::int32_t x,
+                                                          std::int32_t y,
+                                                          std::int32_t z,
+                                                          const char*  text,
+                                                          std::size_t  text_len) noexcept;
 
 HOSIHIKARI_SHIM_EXPORT const char* hosihikari_endstone_sign_last_error() noexcept;
 
