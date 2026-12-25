@@ -20,7 +20,7 @@ enum HosihikariContainerAction : std::int32_t {
     hs_container_removed = 1, // the stack came out of the container
 };
 
-constexpr std::uint32_t hs_container_event_version = 2;
+constexpr std::uint32_t hs_container_event_version = 3;
 
 struct HosihikariContainerEvent {
     std::uint32_t        size;          // sizeof(HosihikariContainerEvent)
@@ -39,6 +39,12 @@ struct HosihikariContainerEvent {
     std::int32_t         amount;        // changed stack count
     std::int32_t         action;        // HosihikariContainerAction
     std::int32_t         slot;          // InventoryAction slot, or -1 when unknown
+
+    // Version 3 additions, in declaration order after the version-2 record.
+    std::int32_t         player_slot;         // uniquely paired player inventory slot, or -1
+    std::int32_t         item_data;           // moved stack aux/data value
+    HosihikariStringView item_display_name;   // display.Name raw UTF-8, borrowed; may be empty
+    HosihikariStringView item_lore;           // display.Lore as a UTF-8 JSON string array, borrowed
 };
 
 typedef void (*HosihikariContainerCallback)(void* user_data, HosihikariContainerEvent* event);
