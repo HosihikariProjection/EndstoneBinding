@@ -1270,6 +1270,7 @@ public:
                     bool blockInventoryOk    = false;
                     bool signBridgeOk        = false;
                     bool entityContainerOk   = false;
+                    bool bridgesOk           = false;
                     auto blockAdd            = reinterpret_cast<BlockInvokeFn>(
                         GetProcAddress(shim, "hosihikari_endstone_block_inventory_add"));
                     auto blockRemove = reinterpret_cast<BlockInvokeFn>(
@@ -2339,10 +2340,62 @@ public:
                         signBridgeOk = signBridgeOk && packetOk;
                     }
 
+                    out << "sec.bridges\n";
+                    out.flush();
+                    {
+                        using BridgeAttachFn           = int (*)(void*, void*);
+                        using BridgeDetachFn           = void (*)();
+                        using BridgeErrorFn            = const char* (*)();
+                        void (*callback)(void*, void*) = [](void*, void*) {};
+                        auto checkBridge = [&](const char* name, const char* attachName, const char* detachName,
+                                               const char* errorName) -> bool {
+                            auto        attach    = reinterpret_cast<BridgeAttachFn>(GetProcAddress(shim, attachName));
+                            auto        detach    = reinterpret_cast<BridgeDetachFn>(GetProcAddress(shim, detachName));
+                            auto        lastError = reinterpret_cast<BridgeErrorFn>(GetProcAddress(shim, errorName));
+                            bool const  exportsOk = attach != nullptr && detach != nullptr && lastError != nullptr;
+                            bool        first     = false;
+                            bool        repeat    = false;
+                            bool        conflict  = false;
+                            bool        redattach = false;
+                            const char* errorText = nullptr;
+                            if (exportsOk)
+                            {
+                                int markerA = 0;
+                                int markerB = 0;
+                                first       = attach(reinterpret_cast<void*>(callback), &markerA) == 0;
+                                repeat      = attach(reinterpret_cast<void*>(callback), &markerA) == 0;
+                                conflict    = attach(reinterpret_cast<void*>(callback), &markerB) != 0;
+                                detach();
+                                redattach = attach(reinterpret_cast<void*>(callback), &markerA) == 0;
+                                detach();
+                                detach();
+                                errorText = lastError();
+                            }
+                            bool const ok = exportsOk && first && repeat && conflict && redattach;
+                            out << "bridges." << name << ".exports=" << (exportsOk ? "ok" : "FAIL")
+                                << " first=" << first << " repeat=" << repeat << " conflict=" << conflict
+                                << " redattach=" << redattach << " error=" << (errorText != nullptr ? errorText : "")
+                                << "\n";
+                            out.flush();
+                            return ok;
+                        };
+                        bool const containerOk = checkBridge("container", "hosihikari_endstone_container_attach",
+                                                                     "hosihikari_endstone_container_detach",
+                                                                     "hosihikari_endstone_container_last_error");
+                        bool const inventoryOk = checkBridge("inventory", "hosihikari_endstone_inventory_attach",
+                                                                     "hosihikari_endstone_inventory_detach",
+                                                                     "hosihikari_endstone_inventory_last_error");
+                        bridgesOk              = containerOk && inventoryOk;
+                        out << "bridges=" << (bridgesOk ? "ok" : "FAIL") << "\n";
+                        out.flush();
+                    }
+
                     out << "sec.end\n";
                     out.flush();
                     out << "result="
-                        << (baseOk && blockInventoryOk && signBridgeOk && entityContainerOk ? "OK" : "FAIL") << "\n";
+                        << (baseOk && blockInventoryOk && signBridgeOk && entityContainerOk && bridgesOk ? "OK"
+                                                                                                                 : "FAIL")
+                        << "\n";
                     out.flush();
                     out.close();
                     FreeLibrary(shim);
