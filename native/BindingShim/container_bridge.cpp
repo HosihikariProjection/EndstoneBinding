@@ -2,8 +2,10 @@
 //
 // Endstone 0.11.16 has no public container transaction event. A detour over the Bedrock
 // server's InventoryTransaction::executeFull (pinned RVA from Endstone's symbol table, chained
-// in front of Endstone's own funchook detour) reads the container-side actions after a
-// successful transaction and reports one event per net stack change.
+// in front of Endstone's own funchook detour) reports the container-side actions before the
+// transaction runs (version 4, one transaction record) and, after a successful execution, one
+// version 3 record per net stack change. The version 4 callback may cancel the whole
+// transaction or rewrite individual change quantities before the original function runs.
 //
 // Coordinates and container type come from the player's open container manager, read through
 // the layout derived from the 26.60.14 header supplement. Both the manager's player back-pointer
@@ -70,6 +72,7 @@
 
 #define private public
 #define protected public
+#include "bedrock/nbt/compound_tag.h"
 #include "bedrock/world/actor/player/player.h"
 #include "bedrock/world/inventory/transaction/inventory_transaction.h"
 #include "bedrock/world/item/item.h"
@@ -155,6 +158,33 @@ static_assert(offsetof(HosihikariContainerEvent, player_slot) == 116, "player_sl
 static_assert(offsetof(HosihikariContainerEvent, item_data) == 120, "item_data offset");
 static_assert(offsetof(HosihikariContainerEvent, item_display_name) == 128, "item_display_name offset");
 static_assert(offsetof(HosihikariContainerEvent, item_lore) == 144, "item_lore offset");
+
+static_assert(sizeof(HosihikariContainerTransactionChange) == 80, "HosihikariContainerTransactionChange layout changed");
+static_assert(offsetof(HosihikariContainerTransactionChange, slot) == 0, "change slot offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, player_slot) == 4, "change player_slot offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, amount) == 8, "change amount offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, action) == 12, "change action offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, item_data) == 16, "change item_data offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, write_amount) == 20, "change write_amount offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, reserved) == 24, "change reserved offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, pad) == 28, "change pad offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, item_type) == 32, "change item_type offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, item_display_name) == 48, "change display offset");
+static_assert(offsetof(HosihikariContainerTransactionChange, item_lore) == 64, "change lore offset");
+static_assert(sizeof(HosihikariContainerTransactionEvent) == 104, "HosihikariContainerTransactionEvent layout changed");
+static_assert(offsetof(HosihikariContainerTransactionEvent, size) == 0, "transaction size offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, version) == 4, "transaction version offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, player) == 8, "transaction player offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, player_name) == 16, "transaction player_name offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, player_xuid) == 32, "transaction player_xuid offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, world) == 48, "transaction world offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, x) == 64, "transaction x offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, has_block) == 76, "transaction has_block offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, container_id) == 80, "transaction container_id offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, container_type) == 84, "transaction container_type offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, change_count) == 88, "transaction change_count offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, cancel) == 92, "transaction cancel offset");
+static_assert(offsetof(HosihikariContainerTransactionEvent, changes) == 96, "transaction changes offset");
 
 // ---------------------------------------------------------------------------- callback gate
 
@@ -426,14 +456,21 @@ void hs_visitActionChanges(::InventoryAction const& action, Fn&& visit)
 }
 
 struct hs_player_change {
-    int         action;
-    std::string type;
-    int         data;
-    int         amount;
-    int         slot;
+    int                 action;
+    std::string         type;
+    int                 data;
+    int                 amount;
+    int                 slot;
+    ::InventoryAction*  source_action;
+    int                 source_kind;
 };
 
-int hs_pairPlayerSlot(
+struct hs_pair_result {
+    int slot;
+    int index;
+};
+
+hs_pair_result hs_pairPlayer(
     std::vector<hs_player_change> const& changes,
     std::string const&                   type,
     int                                  data,
@@ -441,65 +478,72 @@ int hs_pairPlayerSlot(
     int                                  amount
 )
 {
-    std::vector<int> exactSlots;
-    std::vector<int> allSlots;
-    for (auto const& change : changes) {
+    std::vector<int> exactIndices;
+    std::vector<int> allIndices;
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        auto const& change = changes[i];
         if (change.action != action || change.data != data || change.type != type) {
             continue;
         }
-        allSlots.push_back(change.slot);
+        allIndices.push_back(static_cast<int>(i));
         if (change.amount == amount) {
-            exactSlots.push_back(change.slot);
+            exactIndices.push_back(static_cast<int>(i));
         }
     }
-    auto const uniqueSlot = [](std::vector<int> const& slots) -> int {
-        if (slots.empty()) {
+    auto const uniqueSlot = [&](std::vector<int> const& indices) -> int {
+        if (indices.empty()) {
             return -1;
         }
-        for (int const slot : slots) {
-            if (slot != slots.front()) {
+        int const first = changes[static_cast<std::size_t>(indices.front())].slot;
+        for (int const index : indices) {
+            if (changes[static_cast<std::size_t>(index)].slot != first) {
                 return -1;
             }
         }
-        return slots.front();
+        return first;
     };
-    if (!exactSlots.empty()) {
-        return uniqueSlot(exactSlots);
+    if (!exactIndices.empty()) {
+        return {uniqueSlot(exactIndices), exactIndices.size() == 1 ? exactIndices.front() : -1};
     }
-    return uniqueSlot(allSlots);
+    return {uniqueSlot(allIndices), allIndices.size() == 1 ? allIndices.front() : -1};
 }
 
-void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player const& player)
+struct hs_change_entry {
+    int                 action;
+    std::string         type;
+    int                 data;
+    int                 amount;
+    int                 slot;
+    int                 player_slot;
+    int                 container_id;
+    std::string         display_name;
+    std::string         lore_json;
+    ::InventoryAction*  container_action;
+    ::InventoryAction*  paired_player_action;
+    int                 paired_player_kind;
+};
+
+struct hs_collected_transaction {
+    std::string                    name;
+    std::string                    xuid;
+    std::string                    world;
+    hs_open_container              open;
+    std::vector<hs_change_entry>   changes;
+};
+
+hs_collected_transaction hs_collect(::InventoryTransaction const& transaction, ::Player const& player)
 {
-    thread_local int s_depth = 0;
-    struct gate_guard {
-        gate_guard() { ++s_depth; }
-        ~gate_guard() { --s_depth; }
-    };
-    if (s_depth > 0) {
-        return;
-    }
-    gate_guard const guard;
-
-    auto const open = hs_readOpenContainer(player);
-
-    std::string const name = player.name_;
-    std::string const xuid = player.getXuid();
-    std::string const world = hs_worldName(player);
+    hs_collected_transaction collected;
+    collected.open  = hs_readOpenContainer(player);
+    collected.name  = player.name_;
+    collected.xuid  = player.getXuid();
+    collected.world = hs_worldName(player);
     if (hs_traceEnabled()) {
         hs_trace(std::format("publish player={} xuid={} world={} open_valid={} open_id={} open_type={} has_block={} pos={},{},{} sources={}",
-            name, xuid, world, open.valid, open.containerId, open.containerType, open.hasBlock, open.x, open.y, open.z,
+            collected.name, collected.xuid, collected.world, collected.open.valid, collected.open.containerId,
+            collected.open.containerType, collected.open.hasBlock, collected.open.x, collected.open.y, collected.open.z,
             hs_actionsOf(transaction).size()));
     }
-
-    HosihikariContainerEvent base{};
-    base.size           = sizeof(HosihikariContainerEvent);
-    base.version        = hs_container_event_version;
-    base.player         = const_cast<::Player*>(&player);
-    base.player_name    = hs_view(name);
-    base.player_xuid    = hs_view(xuid);
-    base.world          = hs_view(world);
-    base.container_type = open.containerType;
 
     std::vector<hs_player_change> playerChanges;
     for (auto const& entry : hs_actionsOf(transaction)) {
@@ -508,7 +552,8 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
             continue;
         }
         for (auto const& action : entry.second) {
-            int const playerSlot = hs_actionSlot(action);
+            int const             playerSlot = hs_actionSlot(action);
+            ::InventoryAction*    actionPtr  = const_cast<::InventoryAction*>(&action);
             hs_visitActionChanges(action, [&](int kind, ::ItemStackBase const& stack, int amount) {
                 if (amount <= 0) {
                     return;
@@ -519,6 +564,8 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
                     hosihikari::shim::itemData(stack),
                     amount,
                     playerSlot,
+                    actionPtr,
+                    kind,
                 });
             });
         }
@@ -542,10 +589,10 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
         if (hs_isPlayerOnlyContainer(cid)) {
             continue;
         }
-        if (open.valid) {
-            if (cid != open.containerId) {
+        if (collected.open.valid) {
+            if (cid != collected.open.containerId) {
                 if (trace) {
-                    hs_trace(std::format("source skipped cid={} != open_id={}", cid, open.containerId));
+                    hs_trace(std::format("source skipped cid={} != open_id={}", cid, collected.open.containerId));
                 }
                 continue;
             }
@@ -557,9 +604,9 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
         }
 
         for (auto const& action : actions) {
-            ::ItemStackBase const& from   = action.getFromItem();
-            ::ItemStackBase const& to     = action.getToItem();
-            int const              slot   = hs_actionSlot(action);
+            ::ItemStackBase const& from    = action.getFromItem();
+            ::ItemStackBase const& to      = action.getToItem();
+            int const              slot    = hs_actionSlot(action);
             bool const             hasFrom = hs_stackPresent(from);
             bool const             hasTo   = hs_stackPresent(to);
 
@@ -571,6 +618,7 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
                 hs_trace(std::format("action from='{}' x{} to='{}' x{}", fromType, fromCount, toType, toCount));
             }
 
+            ::InventoryAction* actionPtr = const_cast<::InventoryAction*>(&action);
             hs_visitActionChanges(action, [&](int kind, ::ItemStackBase const& moved, int movedAmount) {
                 if (movedAmount <= 0) {
                     return;
@@ -580,18 +628,354 @@ void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player c
                     return;
                 }
                 auto const meta = hosihikari::shim::readItemMeta(moved);
-                int const  playerSlot = hs_pairPlayerSlot(playerChanges, type, meta.data, kind, movedAmount);
-                HosihikariContainerEvent event = base;
-                event.container_id             = cid;
-                event.has_block                = open.hasBlock ? 1 : 0;
-                event.x                        = open.hasBlock ? open.x : 0;
-                event.y                        = open.hasBlock ? open.y : 0;
-                event.z                        = open.hasBlock ? open.z : 0;
-                event.slot                     = slot;
-                hs_emit(event, type, movedAmount, kind, meta.data, playerSlot, meta.displayName, meta.loreJson);
+                auto const pair = hs_pairPlayer(playerChanges, type, meta.data, kind, movedAmount);
+                hs_change_entry change;
+                change.action               = kind;
+                change.type                 = type;
+                change.data                 = meta.data;
+                change.amount               = movedAmount;
+                change.slot                 = slot;
+                change.player_slot          = pair.slot;
+                change.container_id         = cid;
+                change.display_name         = meta.displayName;
+                change.lore_json            = meta.loreJson;
+                change.container_action     = actionPtr;
+                change.paired_player_action =
+                    pair.index >= 0 ? playerChanges[static_cast<std::size_t>(pair.index)].source_action : nullptr;
+                change.paired_player_kind =
+                    pair.index >= 0 ? playerChanges[static_cast<std::size_t>(pair.index)].source_kind : -1;
+                collected.changes.push_back(std::move(change));
             });
         }
     }
+    return collected;
+}
+
+void hs_publishTransaction(::InventoryTransaction const& transaction, ::Player const& player)
+{
+    thread_local int s_depth = 0;
+    struct gate_guard {
+        gate_guard() { ++s_depth; }
+        ~gate_guard() { --s_depth; }
+    };
+    if (s_depth > 0) {
+        return;
+    }
+    gate_guard const guard;
+
+    auto collected = hs_collect(transaction, player);
+    HosihikariContainerEvent base{};
+    base.size           = sizeof(HosihikariContainerEvent);
+    base.version        = hs_container_event_version;
+    base.player         = const_cast<::Player*>(&player);
+    base.player_name    = hs_view(collected.name);
+    base.player_xuid    = hs_view(collected.xuid);
+    base.world          = hs_view(collected.world);
+    base.container_type = collected.open.containerType;
+
+    for (auto const& change : collected.changes) {
+        HosihikariContainerEvent event = base;
+        event.container_id             = change.container_id;
+        event.has_block                = collected.open.hasBlock ? 1 : 0;
+        event.x                        = collected.open.hasBlock ? collected.open.x : 0;
+        event.y                        = collected.open.hasBlock ? collected.open.y : 0;
+        event.z                        = collected.open.hasBlock ? collected.open.z : 0;
+        event.slot                     = change.slot;
+        hs_emit(event, change.type, change.amount, change.action, change.data, change.player_slot,
+            change.display_name, change.lore_json);
+    }
+}
+
+// ---------------------------------------------------------------------------- version 4 write-back
+
+enum class hs_rewrite_mode {
+    set_to_count,
+    clear_to,
+    rebuild_to,
+};
+
+struct hs_action_rewrite_plan {
+    ::InventoryAction* action    = nullptr;
+    hs_rewrite_mode    mode      = hs_rewrite_mode::set_to_count;
+    int                new_count = 0;
+    std::string        type;
+    int                aux       = 0;
+};
+
+std::optional<hs_action_rewrite_plan> hs_planRewrite(
+    ::InventoryAction* action,
+    int                expectedKind,
+    std::string const& expectedType,
+    int                expectedData,
+    int                expectedAmount,
+    int                writeAmount,
+    std::string&       reason
+)
+{
+    if (action == nullptr) {
+        reason = "action missing";
+        return std::nullopt;
+    }
+    ::ItemStackBase const& from    = action->from_item_;
+    ::ItemStackBase const& to      = action->to_item_;
+    bool const             hasFrom = hs_stackPresent(from);
+    bool const             hasTo   = hs_stackPresent(to);
+    int const              fCount  = hasFrom ? static_cast<int>(from.count_) : 0;
+    int const              tCount  = hasTo ? static_cast<int>(to.count_) : 0;
+    std::string const      fType   = hasFrom ? hs_itemTypeName(from) : std::string{};
+    std::string const      tType   = hasTo ? hs_itemTypeName(to) : std::string{};
+
+    if (!hasFrom && !hasTo) {
+        reason = "action empty";
+        return std::nullopt;
+    }
+
+    int                     movedKind  = -1;
+    int                     movedAmount = 0;
+    std::string             movedType;
+    int                     movedData = 0;
+    hs_rewrite_mode         mode       = hs_rewrite_mode::set_to_count;
+    int                     newCount   = 0;
+
+    if (hasFrom && hasTo && fType == tType) {
+        if (tCount > fCount) {
+            movedKind   = 0;
+            movedAmount = tCount - fCount;
+            movedType   = tType;
+            movedData   = hosihikari::shim::itemData(to);
+            if (writeAmount < 1 || writeAmount > 255 - fCount) {
+                reason = "write amount overflows stack";
+                return std::nullopt;
+            }
+            mode     = hs_rewrite_mode::set_to_count;
+            newCount = fCount + writeAmount;
+        } else if (fCount > tCount) {
+            movedKind   = 1;
+            movedAmount = fCount - tCount;
+            movedType   = fType;
+            movedData   = hosihikari::shim::itemData(from);
+            if (writeAmount < 1 || writeAmount > fCount) {
+                reason = "write amount exceeds available";
+                return std::nullopt;
+            }
+            newCount = fCount - writeAmount;
+            mode     = newCount == 0 ? hs_rewrite_mode::clear_to : hs_rewrite_mode::set_to_count;
+        } else {
+            reason = "action has no net change";
+            return std::nullopt;
+        }
+    } else if (hasFrom && hasTo) {
+        reason = "replace action unsupported";
+        return std::nullopt;
+    } else if (hasTo) {
+        movedKind   = 0;
+        movedAmount = tCount;
+        movedType   = tType;
+        movedData   = hosihikari::shim::itemData(to);
+        if (writeAmount < 1 || writeAmount > 255) {
+            reason = "write amount overflows stack";
+            return std::nullopt;
+        }
+        mode     = hs_rewrite_mode::set_to_count;
+        newCount = writeAmount;
+    } else {
+        movedKind   = 1;
+        movedAmount = fCount;
+        movedType   = fType;
+        movedData   = hosihikari::shim::itemData(from);
+        if (writeAmount < 1 || writeAmount > fCount) {
+            reason = "write amount exceeds available";
+            return std::nullopt;
+        }
+        newCount = fCount - writeAmount;
+        if (newCount == 0) {
+            mode = hs_rewrite_mode::clear_to;
+        } else {
+            mode = hs_rewrite_mode::rebuild_to;
+        }
+    }
+
+    if (expectedKind != movedKind || expectedType != movedType || expectedData != movedData ||
+        expectedAmount != movedAmount) {
+        reason = "action change mismatch";
+        return std::nullopt;
+    }
+
+    hs_action_rewrite_plan plan;
+    plan.action    = action;
+    plan.mode      = mode;
+    plan.new_count = newCount;
+    plan.type      = movedType;
+    plan.aux       = movedData;
+    return plan;
+}
+
+void hs_commitRewrite(hs_action_rewrite_plan const& plan)
+{
+    auto& to   = plan.action->to_item_;
+    auto& from = plan.action->from_item_;
+    if (plan.mode == hs_rewrite_mode::set_to_count) {
+        to.count_ = static_cast<std::uint8_t>(plan.new_count);
+        return;
+    }
+    if (plan.mode == hs_rewrite_mode::clear_to) {
+        to.setNull(std::nullopt);
+        return;
+    }
+    to.reinit(std::string_view{plan.type}, plan.new_count, plan.aux);
+    to.user_data_.reset();
+    if (from.user_data_) {
+        auto copy = from.user_data_->copy();
+        if (copy) {
+            to.user_data_.reset(static_cast<::CompoundTag*>(copy.release()));
+        }
+    }
+}
+
+void hs_applyWrite(
+    hs_change_entry const&                   change,
+    std::size_t                              index,
+    int                                      writeAmount,
+    std::set<::InventoryAction const*>&      touched
+)
+{
+    bool const trace = hs_traceEnabled();
+    if (change.container_action == nullptr || change.paired_player_action == nullptr) {
+        if (trace) {
+            hs_trace(std::format("v4 rewrite ignored index={} reason=player pair not unique", index));
+        }
+        return;
+    }
+    if (change.container_action == change.paired_player_action) {
+        if (trace) {
+            hs_trace(std::format("v4 rewrite ignored index={} reason=container and player action are the same", index));
+        }
+        return;
+    }
+    if (touched.contains(change.container_action) || touched.contains(change.paired_player_action)) {
+        if (trace) {
+            hs_trace(std::format("v4 rewrite ignored index={} reason=action already rewritten", index));
+        }
+        return;
+    }
+
+    std::string containerReason;
+    auto const containerPlan = hs_planRewrite(change.container_action, change.action, change.type, change.data,
+        change.amount, writeAmount, containerReason);
+    if (!containerPlan) {
+        if (trace) {
+            hs_trace(std::format("v4 rewrite ignored index={} slot={} reason=container {}", index, change.slot,
+                containerReason));
+        }
+        return;
+    }
+    std::string playerReason;
+    auto const playerPlan = hs_planRewrite(change.paired_player_action, change.paired_player_kind, change.type,
+        change.data, change.amount, writeAmount, playerReason);
+    if (!playerPlan) {
+        if (trace) {
+            hs_trace(std::format("v4 rewrite ignored index={} slot={} player_slot={} reason=player {}",
+                index, change.slot, change.player_slot, playerReason));
+        }
+        return;
+    }
+    hs_commitRewrite(*containerPlan);
+    hs_commitRewrite(*playerPlan);
+    touched.insert(change.container_action);
+    touched.insert(change.paired_player_action);
+    if (trace) {
+        hs_trace(std::format("v4 rewrite index={} slot={} player_slot={} action={} amount={} -> {}", index,
+            change.slot, change.player_slot, change.action, change.amount, writeAmount));
+    }
+}
+
+bool hs_preTransaction(::InventoryTransaction& transaction, ::Player& player)
+{
+    auto collected = hs_collect(transaction, player);
+    if (collected.changes.empty()) {
+        return false;
+    }
+
+    std::vector<HosihikariContainerTransactionChange> native;
+    native.reserve(collected.changes.size());
+    for (auto const& change : collected.changes) {
+        HosihikariContainerTransactionChange item{};
+        item.slot              = change.slot;
+        item.player_slot       = change.player_slot;
+        item.amount            = change.amount;
+        item.action            = change.action;
+        item.item_data         = change.data;
+        item.write_amount      = change.amount;
+        item.reserved          = 0;
+        item.pad               = 0;
+        item.item_type         = hs_view(change.type);
+        item.item_display_name = hs_view(change.display_name);
+        item.item_lore         = hs_view(change.lore_json);
+        native.push_back(item);
+    }
+
+    HosihikariContainerTransactionEvent event{};
+    event.size           = sizeof(HosihikariContainerTransactionEvent);
+    event.version        = hs_container_transaction_event_version;
+    event.player         = &player;
+    event.player_name    = hs_view(collected.name);
+    event.player_xuid    = hs_view(collected.xuid);
+    event.world          = hs_view(collected.world);
+    event.x              = collected.open.hasBlock ? collected.open.x : 0;
+    event.y              = collected.open.hasBlock ? collected.open.y : 0;
+    event.z              = collected.open.hasBlock ? collected.open.z : 0;
+    event.has_block      = collected.open.hasBlock ? 1 : 0;
+    event.container_id   = collected.changes.front().container_id;
+    event.container_type = collected.open.containerType;
+    event.change_count   = static_cast<std::uint32_t>(native.size());
+    event.cancel         = 0;
+    event.changes        = native.data();
+
+    if (hs_traceEnabled()) {
+        hs_trace(std::format("v4 pre player={} changes={} container_id={} container_type={} has_block={} pos={},{},{}",
+            collected.name, native.size(), event.container_id, event.container_type, event.has_block, event.x,
+            event.y, event.z));
+        for (std::size_t i = 0; i < native.size(); ++i) {
+            auto const& item = native[i];
+            hs_trace(std::format("v4 change index={} slot={} player_slot={} action={} amount={} item={} data={} name='{}' lore='{}'",
+                i, item.slot, item.player_slot, item.action, item.amount, collected.changes[i].type, item.item_data,
+                collected.changes[i].display_name, collected.changes[i].lore_json));
+        }
+    }
+
+    {
+        auto ticket = hs_admit();
+        if (ticket) {
+            try {
+                ticket.callback(ticket.user_data,
+                    reinterpret_cast<HosihikariContainerEvent*>(&event));
+            } catch (...) {
+                if (hs_traceEnabled()) {
+                    hs_trace("v4 callback threw");
+                }
+                event.cancel = 0;
+                for (auto& item : native) {
+                    item.write_amount = item.amount;
+                }
+            }
+        }
+    }
+
+    if (event.cancel != 0) {
+        if (hs_traceEnabled()) {
+            hs_trace(std::format("v4 cancel player={} changes={}", collected.name, native.size()));
+        }
+        return true;
+    }
+
+    std::set<::InventoryAction const*> touched;
+    for (std::size_t i = 0; i < native.size(); ++i) {
+        int const writeAmount = native[i].write_amount;
+        if (writeAmount >= 1 && writeAmount != collected.changes[i].amount) {
+            hs_applyWrite(collected.changes[i], i, writeAmount, touched);
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------- detour
@@ -602,6 +986,17 @@ std::int32_t hs_executeFullDetour(void* self, ::Player* player, bool isSenderAut
     auto const original = g_original.load(std::memory_order_acquire);
     if (original == nullptr) {
         return 0;
+    }
+    if (self != nullptr && player != nullptr) {
+        try {
+            if (hs_preTransaction(*static_cast<::InventoryTransaction*>(self), *player)) {
+                return static_cast<std::int32_t>(::InventoryTransactionError::ApiDenied);
+            }
+        } catch (...) {
+            if (hs_traceEnabled()) {
+                hs_trace("pre threw");
+            }
+        }
     }
     std::int32_t result = 0;
     try {
