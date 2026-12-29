@@ -1,6 +1,6 @@
 // Inventory event bridge for the Endstone surface.
 //
-// Endstone 0.11.16 hooks the server's player gameplay handler through funchook. This bridge
+// Endstone 0.11.15 hooks the server's player gameplay handler through funchook. This bridge
 // chains in front of Endstone's handleEvent1 detour, reads the four player container/inventory
 // events out of PlayerGameplayEvent<void>, and calls the original Endstone handler unchanged.
 // The player handle is recovered from WeakEntityRef through the entity registry and

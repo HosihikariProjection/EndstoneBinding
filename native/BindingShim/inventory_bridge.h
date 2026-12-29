@@ -1,6 +1,6 @@
 // Inventory event bridge for the Endstone surface.
 //
-// Endstone 0.11.16 exposes no public container-open, container-close, inventory-slot or craft
+// Endstone 0.11.15 exposes no public container-open, container-close, inventory-slot or craft
 // event. A detour in front of Endstone's ScriptPlayerGameplayHandler::handleEvent1 reads the
 // player gameplay event variant and reports the four observations to the single owner callback.
 // The detour always calls the original handler and never changes its result. This header is

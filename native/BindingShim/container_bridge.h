@@ -1,6 +1,6 @@
 // Container transaction bridge for the Endstone surface.
 //
-// Endstone 0.11.16 publishes no container transaction event, so a detour over the Bedrock
+// Endstone 0.11.15 publishes no container transaction event, so a detour over the Bedrock
 // server's InventoryTransaction::executeFull feeds the managed event capability. Before the
 // original function runs, the bridge reports one version 4 transaction record so the callback can
 // cancel the transaction or rewrite change quantities; after a successful execution it reports

@@ -878,31 +878,35 @@ public:
                 {
                     auto* added =
                         reinterpret_cast<ModalAddControlFn>(slots[HS_MODAL_FORM_ADD_CONTROL_INDEX])(&modal, control);
-                    // getControls() returns a vector; the shim hands back its address, so the
-                    // slot is a pointer-returning function, not an ArrayView.
-                    using GetControlsPtrFn = const void* (*)(void*);
-                    const auto* controls   = reinterpret_cast<const std::vector<endstone::ModalForm::Control>*>(
-                        reinterpret_cast<GetControlsPtrFn>(slots[HS_MODAL_FORM_GET_CONTROLS_INDEX])(&modal));
-                    // Elements are Control (a std::variant) stored inline, so the slot needs the
-                    // element address; reading the vector's first word is not the element itself.
-                    const void* item0 = controls != nullptr && controls->size() == 1 ? &(*controls)[0] : nullptr;
-                    modalControlOk    = added != nullptr && item0 != nullptr &&
-                                     reinterpret_cast<VariantReadIndexFn>(slots[HS_CONTROL_VARIANT_INDEX_INDEX])(
-                                         const_cast<void*>(item0)) == 0;
-                    if (controls != nullptr && controls->size() == 1 && item0 != nullptr)
+                    // getControls() returns a vector by value on Endstone 0.11.15; the shim
+                    // projects it as an ArrayView of heap-owned variant copies.
+                    const auto controls =
+                        reinterpret_cast<ModalGetControlsFn>(slots[HS_MODAL_FORM_GET_CONTROLS_INDEX])(&modal);
+                    void* const* items = static_cast<void* const*>(controls.data);
+                    void*        item0 = controls.size == 1 && items != nullptr ? items[0] : nullptr;
+                    modalControlOk =
+                        added != nullptr && item0 != nullptr &&
+                        reinterpret_cast<VariantReadIndexFn>(slots[HS_CONTROL_VARIANT_INDEX_INDEX])(item0) == 0;
+                    if (item0 != nullptr)
                     {
-                        auto* copy = reinterpret_cast<VariantAsDropdownFn>(slots[HS_CONTROL_VARIANT_AS_DROPDOWN_INDEX])(
-                            const_cast<void*>(item0));
+                        auto* copy =
+                            reinterpret_cast<VariantAsDropdownFn>(slots[HS_CONTROL_VARIANT_AS_DROPDOWN_INDEX])(item0);
                         modalControlOk = modalControlOk && copy != nullptr;
                         if (copy)
                         {
                             reinterpret_cast<DestroyFn>(slots[HS_DROPDOWN_DESTROY_INDEX])(copy);
                         }
                     }
-                    if (controls != nullptr)
+                    if (items != nullptr)
                     {
-                        // Elements are stored inline in the form's own vector, not heap nodes,
-                        // so the variant destroy slot (which deletes) must not be applied to them.
+                        // Each element is a heap copy, so the variant destroy slot releases it.
+                        for (std::size_t index = 0; index < controls.size; ++index)
+                        {
+                            if (items[index] != nullptr)
+                            {
+                                reinterpret_cast<DestroyFn>(slots[HS_CONTROL_VARIANT_DESTROY_INDEX])(items[index]);
+                            }
+                        }
                     }
                     reinterpret_cast<DestroyFn>(slots[HS_CONTROL_VARIANT_DESTROY_INDEX])(control);
                 }
