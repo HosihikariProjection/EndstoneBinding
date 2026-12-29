@@ -1,6 +1,6 @@
 // Actor state and sign bridge for the Endstone surface.
 //
-// Endstone 0.11.16 exposes no sheared/leashed flags, sign text snapshot, or sign write helper.
+// Endstone 0.11.15 exposes no sheared/leashed flags, sign text snapshot, or sign write helper.
 // The shim reads actor flags through the entity data component and reads or writes sign text
 // through the block entity behind a dimension's BlockSource. The packet helpers decode the
 // Bedrock BlockActorData (56) and OpenSign (303) payloads from Endstone packet events.

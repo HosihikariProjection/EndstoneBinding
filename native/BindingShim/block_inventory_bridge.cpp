@@ -1,6 +1,6 @@
 // Block container inventory bridge for the Endstone surface.
 //
-// Endstone 0.11.16 exposes no block inventory on Block, so the bridge resolves the
+// Endstone 0.11.15 exposes no block inventory on Block, so the bridge resolves the
 // block entity through Endstone's Dimension::getBlockAt (EndstoneBlock carries the
 // Bedrock BlockSource) and calls BlockSource::getBlockEntity. VanillaBlockActor's
 // IVanillaMainBlockActorComponent interface (secondary vtable at +56) yields the

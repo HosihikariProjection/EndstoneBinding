@@ -1,11 +1,11 @@
 // Container transaction bridge for the Endstone surface.
 //
-// Endstone 0.11.16 has no public container transaction event. A detour over the Bedrock
-// server's InventoryTransaction::executeFull (pinned RVA from Endstone's symbol table, chained
-// in front of Endstone's own funchook detour) reports the container-side actions before the
-// transaction runs (version 4, one transaction record) and, after a successful execution, one
-// version 3 record per net stack change. The version 4 callback may cancel the whole
-// transaction or rewrite individual change quantities before the original function runs.
+// Endstone 0.11.15 has no public container transaction event. A detour over the Bedrock
+// server's InventoryTransaction::executeFull (pinned BDS 1.26.60 RVAs, chained in front of
+// Endstone's own funchook detour when 0.11.16 installed one) reports the container-side actions
+// before the transaction runs (version 4, one transaction record) and, after a successful
+// execution, one version 3 record per net stack change. The version 4 callback may cancel the
+// whole transaction or rewrite individual change quantities before the original function runs.
 //
 // Coordinates and container type come from the player's open container manager, read through
 // the layout derived from the 26.60.14 header supplement. Both the manager's player back-pointer
@@ -89,11 +89,39 @@ using hosihikari::abi::setLastError;
 
 namespace {
 
+// InventoryTransaction::executeFull from BDS 1.26.60 (Endstone 0.11.15) and BDS 1.26.65
+// (Endstone 0.11.16). On Windows the two RVAs are told apart by the shared function prologue,
+// so a shim built against the 0.11.15 headers still attaches correctly to either server.
 #ifdef _WIN32
-constexpr std::uintptr_t hs_executeFullRva = 77385376;
+constexpr std::uintptr_t hs_executeFullRva12660 = 77380752;
+constexpr std::uintptr_t hs_executeFullRva12665 = 77385376;
 #else
-constexpr std::uintptr_t hs_executeFullRva = 211691360;
+constexpr std::uintptr_t hs_executeFullRva12660 = 211688816;
+constexpr std::uintptr_t hs_executeFullRva12665 = 211691360;
 #endif
+
+#ifdef _WIN32
+constexpr unsigned char hs_executeFullPrologue[] = {
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56,
+    0x57, 0x53, 0x48, 0x81, 0xec, 0x28, 0x01, 0x00, 0x00,
+};
+#endif
+
+std::uintptr_t hs_executeFullRva(void* base)
+{
+#ifdef _WIN32
+    auto const matches = [base](std::uintptr_t rva) {
+        auto const* bytes = static_cast<unsigned char const*>(base) + rva;
+        return std::memcmp(bytes, hs_executeFullPrologue, sizeof(hs_executeFullPrologue)) == 0;
+    };
+    if (matches(hs_executeFullRva12665) && !matches(hs_executeFullRva12660)) {
+        return hs_executeFullRva12665;
+    }
+#else
+    (void)base;
+#endif
+    return hs_executeFullRva12660;
+}
 
 // Mirrors ContainerScreenContext from the 26.60.14 header supplement.
 struct HsContainerScreenContext {
@@ -106,8 +134,8 @@ static_assert(sizeof(HsContainerScreenContext) == 40, "ContainerScreenContext la
 static_assert(sizeof(::InventoryAction) == 512, "InventoryAction layout changed");
 #endif
 
-// BDS 1.26.65 keeps two 8-byte fields (a vtable pointer among them) in front of the action map;
-// Endstone 0.11.16's InventoryTransaction header starts at the map instead.
+// BDS 1.26.60 and 1.26.65 keep two 8-byte fields (a vtable pointer among them) in front of the
+// action map; Endstone 0.11.15/0.11.16's InventoryTransaction header starts at the map instead.
 using HsActionMap = std::unordered_map<::InventorySource, std::vector<::InventoryAction>>;
 constexpr std::size_t hs_transactionActionsOffset = 0x10;
 #ifdef _WIN32
@@ -1060,7 +1088,7 @@ int hosihikari_endstone_container_attach(void* callback, void* user_data) noexce
             setLastError("the module base is unavailable");
             return -3;
         }
-        void* target   = static_cast<char*>(base) + hs_executeFullRva;
+        void* target   = static_cast<char*>(base) + hs_executeFullRva(base);
         void* handle   = nullptr;
         void* original = nullptr;
         int const status = hosihikari_endstone_hook_prepare(

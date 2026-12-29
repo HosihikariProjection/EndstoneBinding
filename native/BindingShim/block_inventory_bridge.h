@@ -1,6 +1,6 @@
 // Block container inventory bridge for the Endstone surface.
 //
-// Endstone 0.11.16 publishes no block-inventory API, so the bridge resolves the
+// Endstone 0.11.15 publishes no block-inventory API, so the bridge resolves the
 // block entity behind a dimension's block source and mutates its Bedrock Container
 // directly. The mutation runs on the server thread and reports the amount that
 // actually changed; a full container or a short supply is not an error.
